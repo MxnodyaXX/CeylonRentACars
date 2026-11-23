@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   X, Car, User, Calendar, Gauge, DollarSign, Users,
-  MapPin, FileText, AlertCircle, CheckCircle2, Search, UserCheck, Lock,
+  MapPin, FileText, AlertCircle, CheckCircle2, Search, UserCheck, Lock, Plus, Trash2,
 } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -27,10 +27,20 @@ import { creditResponsibilityOf } from '../../lib/credit';
 import { sendSms } from '../../lib/sms';
 import { sendBookingReceipt } from '../../lib/printReceipt';
 import ManualMileageFields, { emptyMileage, mileageOf } from './ManualMileageFields';
+import { newId } from '../../lib/bookingRecord';
 
 const genOtp = () => Math.floor(100000 + Math.random() * 900000).toString();
 
 type BookingStatus = 'Confirmed' | 'Ongoing' | 'Completed' | 'Cancelled';
+
+/** One payment typed in the form — each becomes a line in the booking's payment log */
+interface PayRow { key: string; kind: 'Advance' | 'Payment'; date: string; amount: number; method: string; receiptNo: string }
+const PAY_METHODS = ['Cash', 'Bank transfer', 'Card', 'Online', 'Cheque'];
+const payRow = (kind: PayRow['kind'] = 'Payment', amount = 0, method = 'Cash'): PayRow => ({ key: newId(), kind, date: '', amount, method, receiptNo: '' });
+const sumOf = (rows: PayRow[], kind: PayRow['kind']) => rows.filter((r) => r.kind === kind).reduce((s, r) => s + (r.amount || 0), 0);
+/** the booking's totals always follow the rows */
+const withRows = <F extends { payRows: PayRow[] }>(f: F, payRows: PayRow[]): F =>
+  ({ ...f, payRows, advanceAmount: sumOf(payRows, 'Advance'), paidAmount: sumOf(payRows, 'Payment'), paymentMethod: payRows.find((r) => r.amount > 0)?.method ?? payRows[0]?.method ?? 'Cash' });
 
 const emptyForm = () => ({
   vehicleId: '',
@@ -58,6 +68,7 @@ const emptyForm = () => ({
   advanceAmount: 0,
   discount: 0,
   paymentMethod: 'Cash',
+  payRows: [payRow()] as PayRow[],
   creditAmount: 0,
   status: 'Completed' as BookingStatus,
   referral: 'Direct',
@@ -128,7 +139,15 @@ export default function ManualBookingModal({ onClose }: Props) {
     if (!resumeId) return;
     const draft = drafts.find((d) => d.id === resumeId && d.type === 'booking');
     if (draft) {
-      setForm(draft.formData as ReturnType<typeof emptyForm>);
+      const d = draft.formData as ReturnType<typeof emptyForm>;
+      // a draft saved before the payment rows: its advance / paid become rows
+      const rows = d.payRows?.length ? d.payRows : [
+        ...(d.advanceAmount > 0 ? [payRow('Advance', d.advanceAmount, d.paymentMethod)] : []),
+        ...(d.paidAmount > 0 || !(d.advanceAmount > 0) ? [payRow('Payment', d.paidAmount || 0, d.paymentMethod)] : []),
+      ];
+      setForm(withRows({ ...emptyForm(), ...d }, rows));
+      // payments already typed in the draft stay as typed (not reset to the bill)
+      if (rows.some((r) => r.kind === 'Payment' && r.amount > 0)) setPaidTouched(true);
       setStatusTouched(true);
       discardDraft(resumeId);
     }
@@ -163,11 +182,29 @@ export default function ManualBookingModal({ onClose }: Props) {
   // "Amount paid" of a finished (Completed) booking follows the bill (rental + extra km − discount − advance) until typed by hand
   const [paidTouched, setPaidTouched] = useState(false);
   const followBill = form.status === "Completed" && !paidTouched;
-  const autoPaid = Math.max(0, billAmount - (form.advanceAmount || 0));
+  const advTotal = sumOf(form.payRows, 'Advance');
+  const payTotal = sumOf(form.payRows, 'Payment');
+  const autoPaid = Math.max(0, billAmount - advTotal);
+  // "paid in full": the last Payment line takes what the other lines leave of the bill (a line is added if there is none)
+  const fillPaid = (f: typeof form) => {
+    const adv = sumOf(f.payRows, 'Advance');
+    const target = Math.max(0, billAmount - adv);
+    const i = f.payRows.map((r) => r.kind).lastIndexOf('Payment');
+    if (i < 0) return target > 0 ? withRows(f, [...f.payRows, payRow('Payment', target, f.payRows[0]?.method)]) : f;
+    const others = sumOf(f.payRows, 'Payment') - f.payRows[i].amount;
+    const amount = Math.max(0, target - others);
+    return f.payRows[i].amount === amount ? f : withRows(f, f.payRows.map((r, j) => (j === i ? { ...r, amount } : r)));
+  };
   useEffect(() => {
-    if (followBill && form.paidAmount !== autoPaid) setForm((f) => ({ ...f, paidAmount: autoPaid }));
+    if (followBill && payTotal !== autoPaid) setForm(fillPaid);
   }, [autoPaid, followBill]); // eslint-disable-line react-hooks/exhaustive-deps
-  const paidTotal   = (form.paidAmount || 0) + (form.advanceAmount || 0);
+  const setPay = (key: string, patch: Partial<PayRow>) => {
+    // typing a payment stops it following the bill (an advance doesn't — the payment then covers the rest)
+    const row = form.payRows.find((r) => r.key === key);
+    if ('kind' in patch || ('amount' in patch && row?.kind === 'Payment')) setPaidTouched(true);
+    setForm((f) => withRows(f, f.payRows.map((r) => (r.key === key ? { ...r, ...patch } : r))));
+  };
+  const paidTotal   = payTotal + advTotal;
   const due         = Math.max(0, billAmount - paidTotal);
 
   const isOwnerReferral = !!referrerOf(form.referral) && form.referral !== 'Company';
@@ -288,10 +325,22 @@ export default function ManualBookingModal({ onClose }: Props) {
     const pickupAt = form.startTime ? `${form.startDate}T${form.startTime}` : undefined;
     const returnAt = form.endTime ? `${form.endDate}T${form.endTime}` : undefined;
 
+    const futureDay = form.payRows.find((r) => r.amount > 0 && r.date && r.date > new Date().toLocaleDateString('en-CA'));
+    if (futureDay) { setError(`The ${futureDay.kind.toLowerCase()} of Rs ${futureDay.amount.toLocaleString()} is dated in the future — payments are entered once received.`); return; }
+
+    // each payment row is a line in the payment log — no date = the pickup date
+    const by = currentUser?.name ?? 'Admin';
+    const payments = form.payRows.filter((r) => r.amount > 0).map((r) => ({
+      id: newId(), kind: r.kind, amount: Math.round(r.amount), method: r.method, by, note: 'Entered with the manual booking',
+      at: new Date(r.date ? `${r.date}T12:00:00` : `${form.startDate}T${form.startTime || '09:00'}:00`).toISOString(),
+      ...(r.receiptNo.trim() ? { receiptNo: r.receiptNo.trim() } : {}),
+    }));
+
     savedRef.current = true;
-    const { depositVehicleModel, depositVehicleColor, depositVehicleNumber, ...formData } = form;
+    const { depositVehicleModel, depositVehicleColor, depositVehicleNumber, payRows: _rows, ...formData } = withRows(form, form.payRows);
     const bookingId = addManualBooking({
       ...formData,
+      payments,
       discount, creditAmount, creditResponsibility, pickupAt, returnAt,
       ...(mileage.checklists && Object.keys(mileage.checklists).length ? { checklists: mileage.checklists } : {}),
       // the extra km is on the bill as a charge (shown with the km on the booking and the invoice) — saved with the booking
@@ -560,20 +609,44 @@ export default function ManualBookingModal({ onClose }: Props) {
                   </span>
                   <span className="font-bold text-navy-900">Bill total Rs {billAmount.toLocaleString()}</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-3">
-                  <Field label="Advance (Rs)">
-                    <input className="input" type="number" min="0" value={form.advanceAmount || ''} onChange={(e) => set('advanceAmount', +e.target.value)} />
-                  </Field>
-                  <Field label="Amount Paid (Rs)">
-                    <input className="input" type="number" min="0" value={form.paidAmount || ''} onChange={(e) => { setPaidTouched(true); set('paidAmount', +e.target.value); }} />
-                    {!followBill && form.paidAmount !== autoPaid
-                      ? <button type="button" onClick={() => { setPaidTouched(false); setForm((f) => ({ ...f, paidAmount: autoPaid })); }} className="mt-1 text-[11px] text-navy-600 underline">Paid in full — Rs {autoPaid.toLocaleString()}</button>
-                      : followBill && <p className="mt-1 text-[11px] text-navy-400">Follows the bill total — change it if the customer paid less</p>}
-                  </Field>
-                  <Field label="Payment Method">
-                    <Select value={form.paymentMethod} onChange={(v) => set('paymentMethod', v)}
-                      options={['Cash', 'Card', 'Bank Transfer', 'Online', 'Cheque'].map((s) => ({ value: s, label: s }))} />
-                  </Field>
+                {/* what they paid — each line goes into the payment log */}
+                <div className="mt-3">
+                  <p className="label mb-0.5">What they paid</p>
+                  <p className="text-[11px] text-navy-400 mb-2">One line for each payment — the advance, then what was paid later. Each line goes into the payment log. Leave the date empty if it was paid at pickup.</p>
+                  <div className="space-y-2">
+                    {form.payRows.map((r) => (
+                      <div key={r.key} className="grid grid-cols-2 sm:grid-cols-[8rem_10rem_minmax(0,1fr)_9rem] gap-2 items-center rounded-xl border border-navy-100 px-2.5 py-2">
+                        <select aria-label="Type" className="input !py-1.5 text-sm" value={r.kind} onChange={(e) => setPay(r.key, { kind: e.target.value as PayRow['kind'] })}>
+                          <option value="Advance">Advance</option>
+                          <option value="Payment">Payment</option>
+                        </select>
+                        <input aria-label="Date" title="Empty = the pickup date" className="input !py-1.5 text-sm" type="date" value={r.date} onChange={(e) => setPay(r.key, { date: e.target.value })} />
+                        <input aria-label="Amount" className="input !py-1.5 text-sm" type="number" min="0" placeholder="Rs" value={r.amount || ''} onChange={(e) => setPay(r.key, { amount: Math.max(0, +e.target.value || 0) })} />
+                        <select aria-label="Method" className="input !py-1.5 text-sm" value={r.method} onChange={(e) => setPay(r.key, { method: e.target.value })}>
+                          {[...new Set([...PAY_METHODS, r.method])].map((m) => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                        <div className="col-span-2 sm:col-span-4 flex items-center gap-2">
+                          <input aria-label="Receipt" className="input !py-1.5 text-sm flex-1" placeholder="Receipt / transfer ref. (optional)" value={r.receiptNo} onChange={(e) => setPay(r.key, { receiptNo: e.target.value })} />
+                          <button type="button" title="Remove this payment" disabled={form.payRows.length === 1}
+                            onClick={() => { setPaidTouched(true); setForm((f) => withRows(f, f.payRows.filter((x) => x.key !== r.key))); }}
+                            className="p-1.5 rounded-lg text-navy-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-navy-400"><Trash2 size={15} /></button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <button type="button" onClick={() => setForm((f) => withRows(f, [...f.payRows, payRow('Payment', 0, f.payRows[f.payRows.length - 1]?.method)]))}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-navy-700 hover:text-navy-900"><Plus size={13} /> Add a payment</button>
+                    {followBill
+                      ? <p className="text-[11px] text-navy-400">The last payment follows the bill total — change it if the customer paid less</p>
+                      : payTotal !== autoPaid && billAmount > 0 && <button type="button" onClick={() => { setPaidTouched(false); setForm(fillPaid); }} className="text-[11px] text-navy-600 underline">Paid in full — Rs {billAmount.toLocaleString()}</button>}
+                  </div>
+                  {paidTotal > 0 && (
+                    <p className="mt-1.5 flex justify-between gap-3 text-sm border-t border-navy-100 pt-1.5">
+                      <span className="text-navy-600">Received{advTotal > 0 && payTotal > 0 ? <span className="text-navy-400"> · advance Rs {advTotal.toLocaleString()} + paid Rs {payTotal.toLocaleString()}</span> : null}</span>
+                      <span className="font-semibold text-navy-900 tabular-nums">Rs {paidTotal.toLocaleString()}</span>
+                    </p>
+                  )}
                 </div>
                 {/* Security Deposit — spans full width */}
                 <div className="mt-3">
@@ -891,7 +964,7 @@ export default function ManualBookingModal({ onClose }: Props) {
 
                   <div className="border-t pt-2 mt-1 space-y-1">
                     <div className="flex justify-between">
-                      <span className="text-navy-600">Paid{form.advanceAmount > 0 ? ' + Advance' : ''}</span>
+                      <span className="text-navy-600">Paid{advTotal > 0 ? ' + Advance' : ''}</span>
                       <span className="font-semibold text-blue-700">Rs {paidTotal.toLocaleString()}</span>
                     </div>
                     {due > 0 && (

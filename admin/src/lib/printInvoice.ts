@@ -7,6 +7,8 @@ import type { Booking, Vehicle } from '../types';
 import { bookingNo, depositHeld, ledgerOf, priceBreakdown, rs } from './bookingRecord';
 import { earlierKm } from './exchange';
 import { tripKmProvider } from './tripKm';
+import { agreementHtml, agreementValues, loadAgreementTemplate } from './agreementTemplate';
+import { useAuthStore } from '../store/useAuthStore';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const day = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
@@ -89,11 +91,17 @@ export function invoiceHtml(b: Booking, vehicle?: Vehicle): string {
 </body></html>`;
 }
 
-/** Opens the invoice in a print window (print or save as PDF) */
+/** Opens the invoice in a print window (print or save as PDF): the designed invoice (Settings → Invoice design)
+ *  when one is set up, otherwise the built-in one. The window opens straight away (inside the click). */
 export function printInvoice(b: Booking, vehicle?: Vehicle) {
   const w = window.open('', '_blank', 'width=820,height=1100');
   if (!w) return false;
-  w.document.write(invoiceHtml(b, vehicle));
-  w.document.close();
+  w.document.write('<p style="font-family:Arial,sans-serif;padding:24px;color:#555">Preparing the invoice…</p>');
+  loadAgreementTemplate(false, 'invoice').catch(() => null).then((t) => {
+    const html = t && t.pages.length
+      ? agreementHtml(t, agreementValues(b, vehicle, { staff: useAuthStore.getState().currentUser?.name ?? '' }), `${invoiceNo(b)} — ${b.customerName}`)
+      : invoiceHtml(b, vehicle);
+    w.document.open(); w.document.write(html); w.document.close();
+  });
   return true;
 }

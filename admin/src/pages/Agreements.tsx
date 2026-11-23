@@ -19,7 +19,10 @@ const card = 'card !p-4 md:!p-5';
 export default function Agreements() {
   const isAdmin = useAuthStore((s) => s.currentUser?.role === 'admin');
   const [tab, setTab] = useState<Tab>('overview');
-  const tabs: [Tab, string][] = [['overview', 'Overview'], ['exceptions', 'Exceptions'], ...(isAdmin ? [['policy', 'Policy'], ['wording', 'Wording']] as [Tab, string][] : [])];
+  // the wording: admins, and team members given "Edit agreements → e-Agreement wording" (drafts only)
+  const mayWord = useAuthStore((s) => !!s.currentUser && s.can('canAgreementWording'));
+  const tabs: [Tab, string][] = [['overview', 'Overview'], ['exceptions', 'Exceptions'],
+    ...(isAdmin ? [['policy', 'Policy']] as [Tab, string][] : []), ...(mayWord ? [['wording', 'Wording']] as [Tab, string][] : [])];
   return (
     <div>
       <Header title="e-Agreements" subtitle="Booking e-Agreement (CRC-AGR-003): acceptance before any advance is requested" />
@@ -34,7 +37,7 @@ export default function Agreements() {
           {tab === 'overview' && <OverviewTab />}
           {tab === 'exceptions' && <ExceptionsTab />}
           {tab === 'policy' && isAdmin && <PolicyTab />}
-          {tab === 'wording' && isAdmin && <WordingTab />}
+          {tab === 'wording' && mayWord && <WordingTab />}
         </>
       )}
     </div>
@@ -413,6 +416,8 @@ function WordingTab() {
   const [list, setList] = useState<Template[]>([]);
   const [draft, setDraft] = useState<{ title: string; sections: { heading: string; body: string }[]; statement: string } | null>(null);
   const [busy, setBusy] = useState('');
+  // approving is the admins' (the database lets only the business approver); the team writes drafts
+  const mayApprove = useAuthStore((s) => s.currentUser?.role === 'admin');
   const load = useCallback(() => eag.templates().then(setList).catch((e) => toast.error('Wording', eagError(e).message)), []);
   useEffect(() => { load(); }, [load]);
   const startFrom = (t?: Template) => setDraft({
@@ -438,7 +443,8 @@ function WordingTab() {
               <span><b>v{t.version}</b> · {t.title} <span className="text-xs text-navy-400">· by {t.created_by} {lk(t.created_at)}{t.approved_by ? ` · approved by ${t.approved_by} ${lk(t.approved_at)}` : ''}</span></span>
               <span className="flex items-center gap-2">
                 <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${t.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : t.status === 'DRAFT' ? 'bg-amber-100 text-amber-800' : 'bg-navy-100 text-navy-500'}`}>{t.status.toLowerCase()}</span>
-                {t.status === 'DRAFT' && <button type="button" disabled={busy === t.id} className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-emerald-600 text-white" onClick={() => act(t.id, () => eag.approveTemplate(t.id), 'Approved — new agreements use this wording')}>Approve</button>}
+                {t.status === 'DRAFT' && !mayApprove && <span className="text-[11px] text-navy-400">waiting for the Managing Director</span>}
+                {t.status === 'DRAFT' && mayApprove && <button type="button" disabled={busy === t.id} className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-emerald-600 text-white" onClick={() => act(t.id, () => eag.approveTemplate(t.id), 'Approved — new agreements use this wording')}>Approve</button>}
                 <button type="button" className="text-xs font-semibold text-navy-600 hover:underline" onClick={() => startFrom(t)}>Copy into a new version</button>
               </span>
             </li>

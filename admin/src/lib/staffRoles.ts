@@ -16,6 +16,8 @@ export const ABILITIES: AbilityInfo[] = [
   { key: 'canViewInquiries',    group: 'Bookings', label: 'Inquiries & messages',     hint: 'Inquiries page, follow-ups and customer messages' },
   { key: 'canViewIncomplete',   group: 'Bookings', label: 'Incomplete records',       hint: 'Bookings missing details or documents' },
   { key: 'canSendAgreements',   group: 'Bookings', label: 'Send e-Agreements',        hint: 'Quotation versions, priority holds, send / revoke the booking e-Agreement' },
+  { key: 'canEditAgreements',   group: 'Bookings', label: 'Edit agreements',          hint: 'The printed rental agreement design, and new e-Agreement wording drafts (approving the wording stays with the Managing Director)' },
+  { key: 'canDesignInvoice',    group: 'Bookings', label: 'Edit invoice design',      hint: 'Settings → Invoice design: the invoice PDF, where each field and the two tables are printed, and its saved templates' },
   { key: 'canRequestAdvance',   group: 'Money',    label: 'Request the advance',      hint: 'Ask the customer for the advance — only after they accepted the e-Agreement' },
   { key: 'canVerifyPayments',   group: 'Money',    label: 'Verify payments (Finance)', hint: 'Check money really reached the account; match, reject or mark for refund' },
   { key: 'canViewHandovers',    group: 'Fleet',    label: 'Deliver & collect cars',   hint: 'Start and complete rentals: odometer, fuel, condition, photos' },
@@ -97,6 +99,10 @@ export const PARTS: Partial<Record<StaffAbility, PartInfo[]>> = {
   canViewHandovers: [
     { key: 'canHandoverPickup', label: 'Deliver cars (start rental)',  hint: 'Odometer, fuel, condition and photos at pickup' },
     { key: 'canHandoverReturn', label: 'Collect cars (complete rental)', hint: 'Odometer, fuel, condition and photos at return' },
+  ],
+  canEditAgreements: [
+    { key: 'canAgreementDesign',  label: 'Printed agreement design', hint: 'Settings → Agreement design: the PDF, and where each booking field is printed' },
+    { key: 'canAgreementWording', label: 'e-Agreement wording',      hint: 'e-Agreements → Wording: write a new version as a draft (the Managing Director approves it)' },
   ],
   canViewFinance: [
     { key: 'canFinanceCommissions', label: 'Commissions',      hint: 'Commissions page' },

@@ -162,7 +162,8 @@ export default function App() {
           <Route path="/breakdowns"    element={allow('/breakdowns', <Breakdowns />)} />
           <Route path="/breakdowns/:id" element={allow('/breakdowns', <BreakdownIncident />)} />
           <Route path="/website"       element={allow('/website', <Website />)} />
-          <Route path="/agreement-design" element={isAdmin() ? <AgreementDesign /> : <Navigate to="/" replace />} />
+          <Route path="/agreement-design" element={allow('/agreement-design', <AgreementDesign key="agreement" />)} />
+          <Route path="/invoice-design" element={allow('/invoice-design', <AgreementDesign key="invoice" doc="invoice" />)} />
           <Route path="/feedback"      element={allow('/feedback', <Feedback />)} />
           <Route path="/agreements"    element={allow('/agreements', <Agreements />)} />
           <Route path="/payment-checks" element={allow('/payment-checks', <PaymentChecks />)} />

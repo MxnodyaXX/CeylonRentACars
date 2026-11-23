@@ -20,7 +20,7 @@ import LocationInput from '../components/ui/LocationInput';
 import { sendSms } from '../lib/sms';
 import type { Owner } from '../types';
 import { RECORDS_FROM, setShowingOlder, showingOlder } from '../lib/recordsFrom';
-import { Archive, FileSignature } from 'lucide-react';
+import { Archive, FileSignature, ReceiptText } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 // ─── OTP helpers ────────────────────────────────────────────────────────────
@@ -399,7 +399,7 @@ export default function Settings() {
             </button>
           )}
 
-          {admin && (
+          {useAuthStore.getState().can('canAgreementDesign') && (
             <Link to="/agreement-design"
               className="flex items-start gap-4 p-4 bg-white rounded-2xl shadow-card border border-gray-100 hover:border-navy-200 hover:shadow-md text-left transition-all">
               <div className="w-11 h-11 rounded-xl bg-red-600 flex items-center justify-center flex-shrink-0">
@@ -412,7 +412,20 @@ export default function Settings() {
             </Link>
           )}
 
-          {admin && (
+          {useAuthStore.getState().can('canDesignInvoice') && (
+            <Link to="/invoice-design"
+              className="flex items-start gap-4 p-4 bg-white rounded-2xl shadow-card border border-gray-100 hover:border-navy-200 hover:shadow-md text-left transition-all">
+              <div className="w-11 h-11 rounded-xl bg-red-600 flex items-center justify-center flex-shrink-0">
+                <ReceiptText size={20} className="text-white" />
+              </div>
+              <div>
+                <p className="font-semibold text-navy-800 text-sm">Invoice design</p>
+                <p className="text-xs text-navy-400 mt-1 leading-relaxed">Upload your invoice PDF, place the fields and the two tables — rental days, and charges &amp; deductions. Print invoice then fills it in for each booking.</p>
+              </div>
+            </Link>
+          )}
+
+          {useAuthStore.getState().can('canAgreementWording') && (
             <Link to="/agreements"
               className="flex items-start gap-4 p-4 bg-white rounded-2xl shadow-card border border-gray-100 hover:border-navy-200 hover:shadow-md text-left transition-all">
               <div className="w-11 h-11 rounded-xl bg-navy-800 flex items-center justify-center flex-shrink-0">

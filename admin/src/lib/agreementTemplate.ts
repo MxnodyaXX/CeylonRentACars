@@ -4,15 +4,44 @@
    Printing fills every {{field}} from the booking and prints the pages.
    The template lives in app_settings ('agreement_template'); page images in
    the public vehicle-images bucket under templates/agreement/ (admin-only writes).
+   The same designer makes the invoice (DocKind 'invoice'): its own design ('invoice_template'),
+   templates ('invoice_templates') and images (templates/invoice/), plus two tables —
+   the rental days and the other charges & deductions.
    ===================================================================== */
 import type { Booking, Owner, PaymentEntry, Vehicle } from '../types';
-import { bookingNo, depositHeld, priceBreakdown } from './bookingRecord';
+import { bookingNo, depositHeld, ledgerOf, priceBreakdown } from './bookingRecord';
 import { durationLabel } from './rentalPeriod';
 import { fullDayRate } from './partDay';
 import { supabase, supabaseEnabled } from './supabase';
 import { DEFAULT_POLICIES, rentalAgreementHtml } from './printAgreement';
 
-export type TplKind = 'text' | 'box' | 'line' | 'check' | 'signature' | 'image' | 'breakdown';
+export type TplKind = 'text' | 'box' | 'line' | 'check' | 'signature' | 'image' | 'breakdown' | 'rentalTable' | 'chargesTable' | 'summaryTable';
+
+/** Which document the designer is making */
+export type DocKind = 'agreement' | 'invoice';
+const DOCS: Record<DocKind, { key: string; local: string; lib: string; libLocal: string; folder: string }> = {
+  agreement: { key: 'agreement_template', local: 'emrac-agreement-template', lib: 'agreement_templates', libLocal: 'emrac-agreement-templates', folder: 'templates/agreement' },
+  invoice:   { key: 'invoice_template',   local: 'emrac-invoice-template',   lib: 'invoice_templates',   libLocal: 'emrac-invoice-templates',   folder: 'templates/invoice' },
+};
+
+/** The column headings each invoice table starts with (changeable in the designer) */
+export const TABLE_COLS: Record<'rentalTable' | 'chargesTable', string[]> = {
+  rentalTable: ['Description', 'Quantity', 'Rate (Per Day)', 'Amount (LKR)'],
+  chargesTable: ['No.', 'Descriptions', 'Type', 'Amount (LKR)'],
+};
+
+/** The payment summary's lines, in order — each one's wording, fill and on/off can be changed in the designer */
+export type SummaryKey = 'total' | 'advance' | 'paid' | 'payable' | 'overpaid' | 'deposit' | 'final' | 'refund';
+export const SUMMARY_ROWS: { key: SummaryKey; label: string; fill: string; bold: boolean; hint: string }[] = [
+  { key: 'total', label: 'Total Charges', fill: '#d9d9d9', bold: true, hint: 'the rent + other charges − discounts' },
+  { key: 'advance', label: 'Less: Advance Payment', fill: '', bold: false, hint: 'the advance already received (only when there is one)' },
+  { key: 'paid', label: 'Less: Payments Received', fill: '', bold: false, hint: 'everything else the customer paid (e.g. at the handover) — not the advance, not deposit money, and before anything is given back' },
+  { key: 'payable', label: 'Amount Payable (Excl. Deposit)', fill: '#f6dcdf', bold: true, hint: 'what is still to pay before the deposit (when they paid too much, the line below shows instead)' },
+  { key: 'overpaid', label: 'Overpayment Held', fill: '#f6dcdf', bold: true, hint: 'they paid more than the bill — the extra we hold (shows instead of Amount payable)' },
+  { key: 'deposit', label: 'Security Deposit (Refundable)', fill: '', bold: false, hint: 'the cash deposit, or the item held (only when there is one)' },
+  { key: 'final', label: 'Payable After Security Deposit', fill: '#d03b3b', bold: true, hint: 'what is still to pay less the deposit (only when the customer still owes)' },
+  { key: 'refund', label: 'Amount Receivable (To Customer)', fill: '#2f855a', bold: true, hint: 'what the customer gets back: the overpayment + the deposit (only then; instead of the line above)' },
+];
 
 export interface TplElement {
   id: string;
@@ -33,14 +62,32 @@ export interface TplElement {
   src?: string;                 // image
   showDetail?: boolean;         // breakdown: the small "how it was worked out" line under each item (default on)
   showTotal?: boolean;          // breakdown: the total line at the bottom (default on)
+  cols?: string[];              // invoice tables: the column headings
+  showHead?: boolean;           // invoice tables: the heading row (default on)
+  headFill?: string;            // invoice tables: heading row background ('' = none)
+  headColor?: string;           // invoice tables: heading text colour
+  showDeposit?: boolean;        // charges table: the security deposit line (default on)
+  showPayments?: boolean;       // charges table: the advance / payments already received, as deductions (default on)
+  rowLabels?: Partial<Record<SummaryKey, string>>;   // payment summary: each line's wording
+  rowFills?: Partial<Record<SummaryKey, string>>;    // payment summary: each line's fill ('' = none)
+  hideRows?: SummaryKey[];      // payment summary: lines left off
+  zone?: 'header' | 'footer';   // in the header / footer: printed on every page (then `page` doesn't matter)
+  radius?: number;              // box / image: rounded corners (mm)
+  ellipse?: boolean;            // box: a circle / oval
+  borderW?: number;             // box: border thickness (mm, default 0.3)
   font?: string;                // CSS font-family (one of FONTS); missing = Arial
   lineHeight?: number;          // line spacing (1.2 = normal)
   letterSpacing?: number;       // extra space between letters, in pt
 }
 
-/** Fonts every Windows / Mac browser has */
+
+/** Montserrat isn't on most computers — it comes from Google Fonts (the app and the print window load it) */
+export const MONTSERRAT_CSS = 'https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700&display=swap';
+
+/** Fonts every Windows / Mac browser has, and Montserrat (loaded from Google Fonts) */
 export const FONTS: { label: string; css: string }[] = [
   { label: 'Arial', css: 'Arial, Helvetica, sans-serif' },
+  { label: 'Montserrat', css: "Montserrat, 'Segoe UI', Arial, sans-serif" },
   { label: 'Calibri', css: "Calibri, Carlito, 'Segoe UI', sans-serif" },
   { label: 'Segoe UI', css: "'Segoe UI', Roboto, sans-serif" },
   { label: 'Verdana', css: 'Verdana, Geneva, sans-serif' },
@@ -54,14 +101,42 @@ export const DEFAULT_FONT = FONTS[0].css;
 
 export interface TplPage { src: string; w: number; h: number }   // background image + page size in mm
 
+/** (older saves) a header / footer picture — now an image in the header / footer */
+interface TplBand { src: string; h: number; x?: number; y?: number; w?: number }
+
+/** The invoice tables grow with the booking — what's below moves down, and a long table carries on over the page */
+export const GROWS = (k: TplKind) => k === 'rentalTable' || k === 'chargesTable' || k === 'summaryTable';
+
+/** Rounded corners / a circle, as CSS */
+export const shapeRadius = (el: TplElement) => (el.ellipse ? 'border-radius:50%;' : el.radius ? `border-radius:${el.radius}mm;` : '');
+
+/** The header (or footer): what's in it, and where it starts and ends on the page (mm) */
+export function zoneBox(t: Pick<AgreementTemplate, 'elements'>, zone: 'header' | 'footer') {
+  const els = t.elements.filter((e) => e.zone === zone);
+  if (!els.length) return null;
+  return { top: Math.min(...els.map((e) => e.y)), bottom: Math.max(...els.map((e) => e.y + Math.max(e.h, 0.2))) };
+}
+
+/** Where the body may go on a page: under the header, above the footer (mm) — a long table carries on between them */
+export function flowArea(t: Pick<AgreementTemplate, 'elements'>, page: { w: number; h: number }) {
+  const hd = zoneBox(t, 'header'), ft = zoneBox(t, 'footer');
+  return { top: hd ? hd.bottom + 5 : 12, bottom: ft ? ft.top - 5 : page.h - 12 };
+}
+
 export interface AgreementTemplate {
   pages: TplPage[];
+  /** each page's things, and the header's / footer's (zone — on every page) */
   elements: TplElement[];
   /** the company's standard terms (cleaning fee, cancellation…) — may hold {{field}} tokens */
   terms?: Record<string, string>;
+  /** the saved template this design was opened from (Templates) */
+  name?: string;
   updatedAt?: string;
   updatedBy?: string;
 }
+
+/** A design kept under a name (Agreement design → Templates), to open again or copy its fields from */
+export interface SavedDesign { id: string; name: string; template: AgreementTemplate; savedAt: string; savedBy?: string }
 
 export const A4 = { w: 210, h: 297 };
 export const emptyTemplate = (): AgreementTemplate => ({ pages: [], elements: [] });
@@ -98,7 +173,42 @@ const BREAKDOWN_SAMPLE = JSON.stringify({
   total: 34000,
 });
 
+const RENTAL_TABLE_SAMPLE = JSON.stringify({ rows: [{ desc: 'Car Rental Charges', qty: '12 Days', rate: 7500, amount: 90000 }] });
+const CHARGES_TABLE_SAMPLE = JSON.stringify({ rows: [
+  { desc: 'Extra km (60 km × Rs 65)', type: 'Charge', amount: 3900 },
+  { desc: 'Driver fee (up & down)', type: 'Charge', amount: 3000 },
+  { desc: 'Security Deposit (Refundable)', type: 'Deposit', amount: 50000 },
+  { desc: 'Advance Payment (Already Received)', type: 'Deduction', amount: -10000 },
+] });
+const SUMMARY_TABLE_SAMPLE = JSON.stringify({ rows: [
+  // the designer shows every line so each can be styled; a real invoice gets Payable or Overpayment, and Payable after or Receivable
+  { key: 'total', amount: 96900 }, { key: 'advance', amount: -10000 }, { key: 'paid', amount: -50000 }, { key: 'payable', amount: 36900 },
+  { key: 'overpaid', amount: 0 }, { key: 'deposit', amount: 50000 }, { key: 'final', amount: 0 }, { key: 'refund', amount: 13100 },
+] });
+
+/** Fields only the invoice offers (Invoice design) */
+export const INVOICE_GROUP = 'Invoice';
+
 export const FIELDS: TplField[] = [
+  // Invoice — money with two decimals (90,000.00), like a printed invoice
+  { key: 'invoiceNo', label: 'Invoice no.', group: INVOICE_GROUP, sample: 'INV-2026-K3F9' },
+  { key: 'invoiceDate', label: 'Invoice date (today)', group: INVOICE_GROUP, sample: '13 Jan 2026' },
+  { key: 'dueDate', label: 'Due date', group: INVOICE_GROUP, sample: '13 Jan 2026' },
+  { key: 'rentalPeriod', label: 'Rental period (from – to)', group: INVOICE_GROUP, sample: '16 Dec 2026 – 28 Dec 2026' },
+  { key: 'rentalDays', label: 'Duration (12 Days)', group: INVOICE_GROUP, sample: '12 Days' },
+  { key: 'rentalAmount', label: 'Rental amount', group: INVOICE_GROUP, sample: '90,000.00' },
+  { key: 'otherCharges', label: 'Other charges (total)', group: INVOICE_GROUP, sample: '6,900.00' },
+  { key: 'otherChargesList', label: 'Other charges (names)', group: INVOICE_GROUP, sample: 'Extra km, Driver fee' },
+  { key: 'discounts', label: 'Discounts & reductions (total)', group: INVOICE_GROUP, sample: '0.00' },
+  { key: 'totalCharges', label: 'Total charges', group: INVOICE_GROUP, sample: '96,900.00' },
+  { key: 'advancePaid', label: 'Advance received', group: INVOICE_GROUP, sample: '10,000.00' },
+  { key: 'paidTotal', label: 'Paid so far (all payments)', group: INVOICE_GROUP, sample: '10,000.00' },
+  { key: 'paidAtHandover', label: 'Paid (not the advance or deposit)', group: INVOICE_GROUP, sample: '50,000.00' },
+  { key: 'amountPayable', label: 'Amount payable (excl. deposit)', group: INVOICE_GROUP, sample: '86,900.00' },
+  { key: 'overpayment', label: 'Overpayment held (paid more than the bill)', group: INVOICE_GROUP, sample: '0.00' },
+  { key: 'depositAmount', label: 'Security deposit', group: INVOICE_GROUP, sample: '50,000.00' },
+  { key: 'payableAfterDeposit', label: 'Payable after security deposit', group: INVOICE_GROUP, sample: '36,900.00' },
+  { key: 'amountReceivable', label: 'Amount receivable (overpayment + deposit we give back)', group: INVOICE_GROUP, sample: '0.00' },
   // Agreement
   { key: 'agreementNo', label: 'Agreement no. (booking no.)', group: 'Agreement', sample: 'CRC-2026-K3F9' },
   { key: 'bookingRef', label: 'Booking ref', group: 'Agreement', sample: 'CRC-2026-K3F9' },
@@ -175,7 +285,10 @@ export const FIELDS: TplField[] = [
 ];
 
 export const fieldLabel = (key: string) => FIELDS.find((f) => f.key === key)?.label ?? key;
-export const SAMPLE_VALUES: Record<string, string> = { ...Object.fromEntries(FIELDS.map((f) => [f.key, f.sample])), breakdown: BREAKDOWN_SAMPLE };
+export const SAMPLE_VALUES: Record<string, string> = {
+  ...Object.fromEntries(FIELDS.map((f) => [f.key, f.sample])), breakdown: BREAKDOWN_SAMPLE, rentalTable: RENTAL_TABLE_SAMPLE, chargesTable: CHARGES_TABLE_SAMPLE,
+  summaryTable: SUMMARY_TABLE_SAMPLE,
+};
 
 /** Adds the company terms to a booking's values (their {{fields}} filled from the booking) */
 export function applyTerms(values: Record<string, string>, terms?: Record<string, string>): Record<string, string> {
@@ -195,6 +308,125 @@ const dNice = (d?: string) => (d ? new Date(`${d.slice(0, 10)}T00:00:00`).toLoca
 const dtNice = (iso?: string) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const num = (n?: number) => (n || n === 0 ? Math.round(n).toLocaleString('en-LK') : '');
 const join = (...xs: (string | undefined)[]) => xs.filter((x) => x && x.trim()).join(' / ');
+/** 90,000.00 — money on the invoice */
+const m2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+export interface RentalRow { desc: string; qty: string; rate: number; unit?: string; amount: number }
+export interface ChargeRow { desc: string; type: string; amount?: number; part: 'bill' | 'deposit' | 'paid' }
+
+/** The rental days table: the days (or months / hours) × the rate — a part day or part month on its own line.
+ *  An empty description = the table's own wording (e.g. "Car Rental Charges"). */
+export function rentalRows(b: Booking): RentalRow[] {
+  const type = b.rentalType ?? 'Daily';
+  const total = b.totalAmount || 0;
+  if (type !== 'Daily' && b.unitRate && b.rentalUnits) {
+    const [one, many, unit] = type === 'Monthly' ? ['Month', 'Months', 'month'] : ['Hour', 'Hours', 'hour'];
+    const full = b.rentalUnits * b.unitRate;
+    if (total > full + 0.5) {   // recovered part-way through a month: the full months, then the days used
+      return [{ desc: '', qty: count(b.rentalUnits, one, many), rate: b.unitRate, unit, amount: full },
+        { desc: type === 'Monthly' ? 'Part month' : 'Part hour', qty: '1', rate: total - full, amount: total - full }];
+    }
+    return [{ desc: '', qty: count(b.rentalUnits, one, many), rate: Math.abs(full - total) < 1 ? b.unitRate : total / b.rentalUnits, unit, amount: total }];
+  }
+  const days = b.totalDays || 1;
+  if ((b.partDayAmount ?? 0) > 0 && b.priceMode !== 'total' && days > 1) {
+    const rate = fullDayRate(b), full = days - 1;
+    return [{ desc: '', qty: count(full, 'Day', 'Days'), rate, amount: rate * full },
+      { desc: 'Part day', qty: '1 Day', rate: total - rate * full, amount: total - rate * full }];
+  }
+  return [{ desc: '', qty: count(days, 'Day', 'Days'), rate: total / days, amount: total }];
+}
+
+/** The charges & deductions table: each extra charge and reduction on the bill, the security deposit,
+ *  then the money already received (taken off what's still to pay) */
+export function chargeRows(b: Booking, vehicle?: Vehicle): ChargeRow[] {
+  const p = priceBreakdown(b, vehicle);
+  const rows: ChargeRow[] = p.lines.filter((l) => l.group !== 'rent').map((l) => ({
+    desc: l.detail ? `${l.label} (${l.detail.split(' · ')[0]})` : l.label, type: l.amount < 0 ? 'Deduction' : 'Charge', amount: l.amount, part: 'bill' as const,
+  }));
+  if (b.depositType === 'cash' && (b.depositAmount ?? 0) > 0) rows.push({ desc: 'Security Deposit (Refundable)', type: 'Deposit', amount: b.depositAmount, part: 'deposit' });
+  else if (b.depositType) rows.push({ desc: `Security Deposit — ${b.depositAssetDescription || b.depositType}`, type: 'Deposit', part: 'deposit' });
+  const adv = Math.min(p.paid, ledgerOf(b).filter((x) => x.kind === 'Advance').reduce((s, x) => s + x.amount, 0));
+  if (adv > 0) rows.push({ desc: 'Advance Payment (Already Received)', type: 'Deduction', amount: -adv, part: 'paid' });
+  const fromDep = depositUsedForBill(b);
+  const refunded = refundedOf(b);
+  if (p.paid - adv - fromDep + refunded > 0) rows.push({ desc: 'Payments Received', type: 'Deduction', amount: -(p.paid - adv - fromDep + refunded), part: 'paid' });
+  if (fromDep > 0) rows.push({ desc: 'Paid From the Security Deposit', type: 'Deduction', amount: -fromDep, part: 'paid' });
+  return rows;
+}
+
+/** Deposit money used to pay the bill (recorded as payments "by Security deposit") */
+const depositUsedForBill = (b: Booking) => ledgerOf(b).filter((x) => x.kind === 'Payment' && x.method === 'Security deposit').reduce((s, x) => s + x.amount, 0);
+/** Money given back to the customer as a refund (the deposit going back is separate) */
+const refundedOf = (b: Booking) => ledgerOf(b).filter((x) => x.kind === 'Refund').reduce((s, x) => s + x.amount, 0);
+
+export interface SummaryRow { key: SummaryKey; amount?: number; text?: string }
+
+/** The money at the end of the rental, as the invoice shows it: everything received (before anything is given back)
+ *  and the whole deposit set against the bill. Refunds and deposit returns made at the return are not taken off —
+ *  the invoice shows what the customer gets back (Amount receivable), whether or not it has been handed over yet. */
+export function settlement(b: Booking, vehicle?: Vehicle) {
+  const p = priceBreakdown(b, vehicle);
+  const adv = Math.min(p.paid, ledgerOf(b).filter((x) => x.kind === 'Advance').reduce((s, x) => s + x.amount, 0));
+  const fromDep = depositUsedForBill(b);
+  const paid = Math.max(0, p.paid - adv - fromDep + refundedOf(b));   // paid at the handover / later: not the advance, not deposit money
+  const kept = Math.max(0, (b.depositDeduction ?? 0) - fromDep);      // deposit kept for something else (damage…) — never given back
+  const deposit = b.depositType === 'cash' ? Math.max(0, (b.depositAmount ?? 0) - kept) : 0;
+  const balance = p.bill - adv - paid;                                 // > 0 still to pay before the deposit; < 0 paid too much
+  const net = balance - deposit;                                       // > 0 still to pay after the deposit; < 0 we give it back
+  return { bill: p.bill, adv, paid, payable: Math.max(0, balance), overpaid: Math.max(0, -balance), deposit, net };
+}
+
+
+/** The payment summary: total charges, less the advance and what was paid, what's still to pay (or paid too much),
+ *  the deposit, then what's still to pay after it — or what the customer gets back */
+export function summaryRows(b: Booking, vehicle?: Vehicle): SummaryRow[] {
+  const s = settlement(b, vehicle);
+  const rows: SummaryRow[] = [{ key: 'total', amount: s.bill }];
+  if (s.adv > 0) rows.push({ key: 'advance', amount: -s.adv });
+  if (s.paid > 0) rows.push({ key: 'paid', amount: -s.paid });
+  rows.push(s.overpaid > 0 ? { key: 'overpaid', amount: s.overpaid } : { key: 'payable', amount: s.payable });
+  if (s.deposit > 0) rows.push({ key: 'deposit', amount: s.deposit });
+  else if (b.depositType && b.depositType !== 'cash') rows.push({ key: 'deposit', text: b.depositAssetDescription || b.depositType });
+  rows.push(s.net >= 0 ? { key: 'final', amount: s.net } : { key: 'refund', amount: -s.net });
+  return rows;
+}
+
+/** The invoice's own fields (money with two decimals) and its two tables */
+function invoiceValues(b: Booking, vehicle: Vehicle | undefined): Record<string, string> {
+  const p = priceBreakdown(b, vehicle);
+  const sum = (f: (l: (typeof p.lines)[number]) => boolean) => p.lines.filter(f).reduce((s, l) => s + l.amount, 0);
+  const charges = p.lines.filter((l) => l.group !== 'rent' && l.amount > 0);
+  const charged = chargeRows(b, vehicle);
+  const adv = -(charged.find((r) => r.desc.startsWith('Advance'))?.amount ?? 0);
+  const s = settlement(b, vehicle);
+  const today = dNice(new Date().toISOString());
+  const type = b.rentalType ?? 'Daily';
+  return {
+    invoiceNo: bookingNo(b).replace(/^CRC-/, 'INV-'),
+    invoiceDate: today,
+    dueDate: today,
+    rentalPeriod: `${dNice(b.startDate)} – ${dNice(b.endDate)}`,
+    rentalDays: type === 'Daily' ? count(b.totalDays || 1, 'Day', 'Days') : durationLabel(b),
+    rentalAmount: m2(sum((l) => l.group === 'rent')),
+    otherCharges: m2(charges.reduce((s, l) => s + l.amount, 0)),
+    otherChargesList: charges.map((l) => l.label).join(', '),
+    discounts: m2(-sum((l) => l.group !== 'rent' && l.amount < 0)),
+    totalCharges: m2(p.bill),
+    advancePaid: m2(adv),
+    paidTotal: m2(p.paid),
+    paidAtHandover: m2(s.paid),
+    amountPayable: m2(s.payable),
+    overpayment: m2(s.overpaid),
+    depositAmount: b.depositType === 'cash' ? m2(s.deposit) : '',
+    payableAfterDeposit: m2(Math.max(0, s.net)),
+    amountReceivable: m2(Math.max(0, -s.net)),   // the overpayment + the deposit, when that is more than what is owed
+    rentalTable: JSON.stringify({ rows: rentalRows(b) }),
+    chargesTable: JSON.stringify({ rows: charged }),
+    summaryTable: JSON.stringify({ rows: summaryRows(b, vehicle) }),
+  };
+}
 
 /** Every field's value for one booking */
 export function agreementValues(b: Booking, vehicle: Vehicle | undefined, extra: { owner?: Owner; driverName?: string; staff: string }): Record<string, string> {
@@ -280,6 +512,7 @@ export function agreementValues(b: Booking, vehicle: Vehicle | undefined, extra:
     returnDamage: ret?.damage ?? '',
     'sig:pickup': pick?.signature ?? '',
     'sig:return': ret?.signature ?? '',
+    ...invoiceValues(b, vehicle),
   };
 }
 
@@ -293,50 +526,109 @@ export const isTicked = (el: TplElement, values: Record<string, string>) =>
 
 /* ---------- Load / save ---------- */
 
-const KEY = 'agreement_template';
-const LOCAL = 'emrac-agreement-template';
-let cache: Promise<AgreementTemplate | null> | null = null;
+const cache: Partial<Record<DocKind, Promise<AgreementTemplate | null> | null>> = {};
+
+const band = (b: unknown): b is TplBand => !!b && typeof (b as TplBand).src === 'string' && !!(b as TplBand).src && (b as TplBand).h > 0;
 
 function clean(raw: unknown): AgreementTemplate | null {
   if (!raw || typeof raw !== 'object') return null;
-  const r = raw as AgreementTemplate;
+  const r = raw as AgreementTemplate & { header?: TplBand; footer?: TplBand };
   if (!Array.isArray(r.pages) || !Array.isArray(r.elements)) return null;
+  // an older save's header / footer picture becomes a picture in the header / footer
+  const page = r.pages[0] ?? A4;
+  const old = (['header', 'footer'] as const).filter((z) => band(r[z])).map((z): TplElement => {
+    const b = r[z]!;
+    return { id: `${z}-picture`, page: 0, kind: 'image', zone: z, src: b.src, x: b.x ?? 0, y: b.y ?? (z === 'header' ? 0 : page.h - b.h), w: b.w ?? page.w, h: b.h };
+  });
   return {
-    pages: r.pages.filter((p) => p && typeof p.src === 'string'), elements: r.elements.filter((e) => e && e.id),
+    pages: r.pages.filter((p) => p && typeof p.src === 'string'), elements: [...old, ...r.elements.filter((e) => e && e.id)],
     terms: r.terms && typeof r.terms === 'object' ? r.terms : undefined, updatedAt: r.updatedAt, updatedBy: r.updatedBy,
+    ...(typeof r.name === 'string' && r.name ? { name: r.name } : {}),
   };
 }
 
-export function loadAgreementTemplate(fresh = false): Promise<AgreementTemplate | null> {
-  if (cache && !fresh) return cache;
-  cache = (async () => {
+export function loadAgreementTemplate(fresh = false, doc: DocKind = 'agreement'): Promise<AgreementTemplate | null> {
+  const hit = cache[doc];
+  if (hit && !fresh) return hit;
+  const { key, local } = DOCS[doc];
+  const p = (async () => {
     if (!supabaseEnabled) {
-      try { return clean(JSON.parse(localStorage.getItem(LOCAL) || 'null')); } catch { return null; }
+      try { return clean(JSON.parse(localStorage.getItem(local) || 'null')); } catch { return null; }
     }
-    const { data, error } = await supabase.from('app_settings').select('value').eq('key', KEY).maybeSingle();
-    if (error) { cache = null; throw error; }
+    const { data, error } = await supabase.from('app_settings').select('value').eq('key', key).maybeSingle();
+    if (error) { cache[doc] = null; throw error; }
     return clean(data?.value);
   })();
-  return cache;
+  cache[doc] = p;
+  return p;
 }
 
-export async function saveAgreementTemplate(t: AgreementTemplate): Promise<void> {
+export async function saveAgreementTemplate(t: AgreementTemplate, doc: DocKind = 'agreement'): Promise<void> {
+  const { key, local } = DOCS[doc];
   const value = { ...t, updatedAt: new Date().toISOString() };
   if (!supabaseEnabled) {
-    localStorage.setItem(LOCAL, JSON.stringify(value));   // throws when the browser's storage is full
+    localStorage.setItem(local, JSON.stringify(value));   // throws when the browser's storage is full
   } else {
-    const { error } = await supabase.from('app_settings').upsert({ key: KEY, value, updated_at: value.updatedAt }, { onConflict: 'key' });
+    const { error } = await supabase.from('app_settings').upsert({ key, value, updated_at: value.updatedAt }, { onConflict: 'key' });
     if (error) throw error;
   }
-  cache = Promise.resolve(value);
+  cache[doc] = Promise.resolve(value);
+}
+
+/* ---------- Saved templates (the library) ----------
+ * Kept apart from the design in use ('agreement_template'), which is what Print agreement fills in.
+ * Page images are shared by URL, so saving a template doesn't copy the pictures. */
+export async function loadDesignLibrary(doc: DocKind = 'agreement'): Promise<SavedDesign[]> {
+  let raw: unknown;
+  if (!supabaseEnabled) {
+    try { raw = JSON.parse(localStorage.getItem(DOCS[doc].libLocal) || 'null'); } catch { raw = null; }
+  } else {
+    const { data, error } = await supabase.from('app_settings').select('value').eq('key', DOCS[doc].lib).maybeSingle();
+    if (error) throw error;
+    raw = data?.value;
+  }
+  const items = (raw as { items?: unknown[] } | null)?.items;
+  if (!Array.isArray(items)) return [];
+  return items.flatMap((x) => {
+    const d = x as SavedDesign;
+    const template = clean(d?.template);
+    return d?.id && d.name && template ? [{ id: d.id, name: d.name, template, savedAt: d.savedAt, savedBy: d.savedBy }] : [];
+  });
+}
+
+async function writeDesignLibrary(items: SavedDesign[], doc: DocKind): Promise<void> {
+  const value = { items }, at = new Date().toISOString();
+  if (!supabaseEnabled) { localStorage.setItem(DOCS[doc].libLocal, JSON.stringify(value)); return; }
+  const { error } = await supabase.from('app_settings').upsert({ key: DOCS[doc].lib, value, updated_at: at }, { onConflict: 'key' });
+  if (error) throw error;
+}
+
+/** Keeps the design under a name — the same name again replaces that template. Read fresh first, so
+ *  someone else's template saved meanwhile isn't lost. */
+export async function saveDesignAs(name: string, t: AgreementTemplate, by?: string, doc: DocKind = 'agreement'): Promise<SavedDesign[]> {
+  const list = await loadDesignLibrary(doc);
+  const nm = name.trim();
+  const old = list.find((d) => d.name.toLowerCase() === nm.toLowerCase());
+  const { updatedAt: _a, updatedBy: _b, ...template } = t;
+  const item: SavedDesign = { id: old?.id ?? `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: nm,
+    template: { ...template, name: nm }, savedAt: new Date().toISOString(), savedBy: by };
+  const next = old ? list.map((d) => (d.id === old.id ? item : d)) : [...list, item];
+  await writeDesignLibrary(next, doc);
+  return next;
+}
+
+export async function deleteSavedDesign(id: string, doc: DocKind = 'agreement'): Promise<SavedDesign[]> {
+  const next = (await loadDesignLibrary(doc)).filter((d) => d.id !== id);
+  await writeDesignLibrary(next, doc);
+  return next;
 }
 
 /** Saves one page image; returns its URL (a data URL when there's no Supabase) */
-export async function uploadTemplateImage(blob: Blob, name: string): Promise<string> {
+export async function uploadTemplateImage(blob: Blob, name: string, doc: DocKind = 'agreement'): Promise<string> {
   if (!supabaseEnabled) {
     return await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(blob); });
   }
-  const path = `templates/agreement/${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${name}`;
+  const path = `${DOCS[doc].folder}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${name}`;
   const { error } = await supabase.storage.from('vehicle-images').upload(path, blob, { cacheControl: '31536000', contentType: blob.type || 'image/jpeg' });
   if (error) throw error;
   return supabase.storage.from('vehicle-images').getPublicUrl(path).data.publicUrl;
@@ -416,15 +708,86 @@ export function breakdownHtml(el: TplElement, raw?: string): string {
   return `<table style="width:100%;border-collapse:collapse;color:${c};font-family:${el.font || DEFAULT_FONT};line-height:${el.lineHeight || 1.2};letter-spacing:${el.letterSpacing || 0}pt">${head}${body}${tot}</table>`;
 }
 
+const hexOr = (s: string | undefined, d: string) => (/^#[0-9a-f]{6}$/i.test(s ?? '') ? s! : d);
+
+/** The table defaults: the rental table with a dark heading and lines (like a printed invoice), the charges table plain */
+export const TABLE_DEFAULTS: Record<'rentalTable' | 'chargesTable', Partial<TplElement>> = {
+  rentalTable: { headFill: '#333333', headColor: '#ffffff', border: '#d4d4d8', text: 'Car Rental Charges' },
+  chargesTable: { headFill: '', headColor: '#111111', border: '' },
+};
+
+/** An invoice table — the rental days, or the other charges & deductions — from the booking's rows */
+export function invoiceTableHtml(el: TplElement, raw?: string): string {
+  const kind = el.kind === 'chargesTable' ? 'chargesTable' : 'rentalTable';
+  let rows: unknown;
+  try { rows = JSON.parse(raw || '').rows; } catch { return ''; }
+  if (!Array.isArray(rows)) return '';
+  const def = TABLE_DEFAULTS[kind];
+  const c = hexOr(el.color, '#111111');
+  const line = el.border === undefined ? def.border! : el.border ? hexOr(el.border, '#d4d4d8') : '';
+  const hf = el.headFill === undefined ? def.headFill! : el.headFill ? hexOr(el.headFill, '#333333') : '';
+  const hc = hexOr(el.headColor, hf ? '#ffffff' : c);
+  const cols = TABLE_COLS[kind].map((d, i) => el.cols?.[i] ?? d);
+  const align = kind === 'rentalTable' ? ['left', 'center', 'right', 'right'] : ['center', 'left', 'center', 'right'];
+  const widths = kind === 'rentalTable' ? ['40%', '18%', '21%', '21%'] : ['9%', '51%', '18%', '22%'];
+  const pad = 'padding:0.45em 0.6em';
+  const head = el.showHead === false ? '' : `<thead><tr>${cols.map((t, i) =>
+    `<th style="${pad};text-align:${align[i]};width:${widths[i]};font-weight:700;color:${hc};${hf ? `background:${hf};` : ''}${line || hf ? `border-bottom:0.3mm solid ${hf || line}` : ''}">${esc(t)}</th>`).join('')}</tr></thead>`;
+  const td = (t: string, i: number) =>
+    `<td style="${pad};text-align:${align[i]};vertical-align:top;font-variant-numeric:tabular-nums;${i === 3 || i === 2 ? 'white-space:nowrap;' : ''}${line ? `border-bottom:0.2mm solid ${line}` : ''}">${t}</td>`;
+  const amt = (n?: number) => (n == null ? '' : n < 0 ? `(${m2(-n)})` : m2(n));
+  let body: string;
+  if (kind === 'rentalTable') {
+    body = (rows as RentalRow[]).map((r) =>
+      `<tr>${[esc(r.desc || el.text || def.text!), esc(r.qty), `${m2(r.rate)}${r.unit ? ` / ${r.unit}` : ''}`, m2(r.amount)].map(td).join('')}</tr>`).join('');
+  } else {
+    const list = (rows as ChargeRow[]).filter((r) => (r.part !== 'deposit' || el.showDeposit !== false) && (r.part !== 'paid' || el.showPayments !== false));
+    body = list.length
+      ? list.map((r, i) => `<tr>${[String(i + 1), esc(r.desc), esc(r.type), amt(r.amount)].map(td).join('')}</tr>`).join('')
+      : `<tr><td colspan="4" style="${pad};color:#6b7280">No other charges</td></tr>`;
+  }
+  return `<table style="width:100%;border-collapse:collapse;table-layout:fixed;color:${c};font-family:${el.font || DEFAULT_FONT};line-height:${el.lineHeight || 1.2};letter-spacing:${el.letterSpacing || 0}pt">${head}<tbody>${body}</tbody></table>`;
+}
+
+/** White text on a dark fill, the element's colour on a light one */
+const textOn = (fill: string, c: string) => {
+  const n = parseInt(fill.slice(1), 16);
+  return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 < 150 ? '#ffffff' : c;
+};
+
+/** The payment summary: one line per amount, the important ones on a coloured band (like a printed invoice).
+ *  el.text = what goes before each amount ("Rs. " by default). */
+export function summaryTableHtml(el: TplElement, raw?: string): string {
+  let rows: unknown;
+  try { rows = JSON.parse(raw || '').rows; } catch { return ''; }
+  if (!Array.isArray(rows)) return '';
+  const c = hexOr(el.color, '#111111');
+  const cur = el.text ?? 'Rs. ';
+  const hidden = new Set(el.hideRows ?? []);
+  const money = (n: number) => (n < 0 ? `(${cur}${m2(-n)})` : `${cur}${m2(n)}`);
+  const body = (rows as SummaryRow[]).filter((r) => SUMMARY_ROWS.some((d) => d.key === r.key) && !hidden.has(r.key)).map((r) => {
+    const def = SUMMARY_ROWS.find((d) => d.key === r.key)!;
+    const set = el.rowFills?.[r.key];
+    const f = set === undefined ? def.fill : set ? hexOr(set, def.fill || '#d9d9d9') : '';
+    const tc = f ? textOn(f, c) : c;
+    const cell = (first: boolean) => `padding:0.35em 0.8em;${f ? `background:${f};` : ''}color:${tc};font-weight:${def.bold ? 700 : 400};`
+      + (f ? (first ? 'border-radius:1mm 0 0 1mm;' : 'border-radius:0 1mm 1mm 0;') : '');
+    const value = r.amount != null ? money(r.amount) : esc(r.text ?? '');
+    return `<tr><td style="${cell(true)}">${esc(el.rowLabels?.[r.key] || def.label)}</td>`
+      + `<td style="${cell(false)}text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums">${value}</td></tr>`;
+  }).join('');
+  return `<table style="width:100%;border-collapse:separate;border-spacing:0 0.3em;color:${c};font-family:${el.font || DEFAULT_FONT};line-height:${el.lineHeight || 1.2};letter-spacing:${el.letterSpacing || 0}pt"><tbody>${body}</tbody></table>`;
+}
+
 function elementHtml(el: TplElement, values: Record<string, string>): string {
   const box = `left:${el.x}mm;top:${el.y}mm;width:${el.w}mm;height:${el.h}mm;`;
   switch (el.kind) {
     case 'box':
-      return `<div class="el" style="${box}background:${el.fill || 'transparent'};${el.border ? `border:0.3mm solid ${el.border};` : ''}"></div>`;
+      return `<div class="el" style="${box}background:${el.fill || 'transparent'};${el.border ? `border:${el.borderW ?? 0.3}mm solid ${el.border};` : ''}${shapeRadius(el)}"></div>`;
     case 'line':
       return `<div class="el" style="${box}background:${el.color || '#111'}"></div>`;
     case 'image':
-      return el.src ? `<img class="el" src="${esc(el.src)}" style="${box}object-fit:contain" alt="">` : '';
+      return el.src ? `<img class="el" src="${esc(el.src)}" style="${box}object-fit:contain;${shapeRadius(el)}" alt="">` : '';
     case 'signature': {
       const s = values[`sig:${el.field || 'pickup'}`];
       return s ? `<img class="el" src="${esc(s)}" style="${box}object-fit:contain;object-position:left center" alt="">` : '';
@@ -432,6 +795,16 @@ function elementHtml(el: TplElement, values: Record<string, string>): string {
     case 'breakdown': {
       const inner = breakdownHtml(el, values.breakdown);
       return inner ? `<div class="el fit" style="${box}font-size:${el.size || 9}pt;line-height:1.2"><div>${inner}</div></div>` : '';
+    }
+    case 'rentalTable':
+    case 'chargesTable': {
+      // grows with its rows (the print moves what's below down, and carries a long table over the page)
+      const inner = invoiceTableHtml(el, values[el.kind]);
+      return inner ? `<div class="el" data-grow="1" style="${box}font-size:${el.size || 10}pt;line-height:1.2"><div>${inner}</div></div>` : '';
+    }
+    case 'summaryTable': {
+      const inner = summaryTableHtml(el, values.summaryTable);
+      return inner ? `<div class="el" data-grow="1" data-keep="1" style="${box}font-size:${el.size || 10}pt;line-height:1.2"><div>${inner}</div></div>` : '';
     }
     case 'check':
       return isTicked(el, values) ?`<div class="el t" style="${box}font-size:${el.size || 12}pt;color:${el.color || '#111'};text-align:center;line-height:${el.h}mm;font-weight:700">✓</div>` : '';
@@ -461,11 +834,83 @@ export function printBookingAgreement(b: Booking, vehicle: Vehicle | undefined, 
 }
 
 /** The whole filled agreement as a printable HTML document */
+/**
+ * Lays out a page whose tables grow with the booking, in the print window (where the real sizes are known):
+ *  1. each table takes the height its rows need (at least its box);
+ *  2. everything placed below a table moves down by as much as the table grew;
+ *  3. whatever no longer fits above the footer goes to a new page (with the header and footer) —
+ *     a table is split between its rows, its heading row repeated on the new page.
+ * Things placed in the footer area itself stay where they are. Nothing overlaps.
+ */
+const FLOW_SCRIPT = `
+(function(){
+  var probe=document.createElement('div');probe.style.cssText='position:absolute;visibility:hidden;width:1px;height:100mm';
+  document.body.appendChild(probe);var MM=probe.getBoundingClientRect().height/100;probe.remove();
+  if(!MM)return;
+  var kids=function(n,sel){return [].slice.call(n.children).filter(function(c){return c.matches(sel);});};
+  [].slice.call(document.querySelectorAll('section.page[data-flow]')).forEach(function(first){
+    var TOP=+first.getAttribute('data-top'),BOT=+first.getAttribute('data-bottom'),last=first;
+    var els=kids(first,'.el:not(.hf)').map(function(n){
+      var y=+n.getAttribute('data-y'),h=+n.getAttribute('data-h'),H=h;
+      if(n.getAttribute('data-grow')){n.style.height='auto';n.style.minHeight=h+'mm';H=Math.max(h,n.offsetHeight/MM);}
+      return {n:n,y:y,h:h,H:H,vy:y,pin:y>=BOT-0.5};
+    });
+    els.forEach(function(t){var g=t.H-t.h;if(t.pin||g<=0.05)return;var edge=t.y+t.h-0.5;
+      els.forEach(function(e){if(e!==t&&!e.pin&&e.y>=edge)e.vy+=g;});});
+    var flow=els.filter(function(e){return !e.pin;}).sort(function(a,b){return a.vy-b.vy||a.n.offsetLeft-b.n.offsetLeft;});
+    function newPage(){var s=document.createElement('section');s.className='page';s.style.cssText=first.style.cssText;
+      kids(first,'.hf').forEach(function(h){s.appendChild(h.cloneNode(true));});
+      last.parentNode.insertBefore(s,last.nextSibling);last=s;return s;}
+    function put(n,sec,y){if(n.parentNode!==sec)sec.appendChild(n);n.style.top=y+'mm';}
+    function rowsOf(n){return [].slice.call(n.querySelectorAll('tbody > tr'));}
+    var breaks=[{from:-1e9,sec:first,offset:0}];
+    function at(v){for(var i=breaks.length-1;i>0;i--)if(v>=breaks[i].from-0.01)return breaks[i];return breaks[0];}
+    /* a table from y: the rows that fit stay, the rest carry on at the top of a new page (again if needed) */
+    function split(n,sec,y,force){
+      for(;;){
+        var rows=rowsOf(n),top=n.getBoundingClientRect().top,avail=(BOT-y)*MM,k=0;
+        for(var i=0;i<rows.length;i++){if(rows[i].getBoundingClientRect().bottom-top<=avail+1)k=i+1;else break;}
+        if(k===rows.length)return {sec:sec,end:y+n.offsetHeight/MM};
+        if(k&&n.getAttribute('data-keep'))k=0;  /* the payment summary moves whole */
+        if(k===0){if(!force)return null;k=1;}
+        var c=n.cloneNode(true),cr=rowsOf(c);
+        for(i=0;i<k;i++)cr[i].remove();
+        for(i=k;i<rows.length;i++)rows[i].remove();
+        n.style.minHeight='0';c.style.minHeight='0';
+        sec=newPage();put(c,sec,TOP);n=c;y=TOP;force=true;
+      }
+    }
+    flow.forEach(function(e){
+      var b=at(e.vy),sec=b.sec,y=e.vy+b.offset,top=sec===first?-1e9:TOP;
+      put(e.n,sec,y);e.placed=true;
+      if(y+e.H<=BOT+0.1)return;
+      var g=e.n.getAttribute('data-grow');
+      if(g){var r=split(e.n,sec,y,y<=top+0.5);
+        if(r){if(r.sec!==sec)breaks.push({from:e.vy+e.H,sec:r.sec,offset:r.end-(e.vy+e.H)});return;}}
+      if(y<=top+0.5)return;
+      var ns=newPage();breaks.push({from:e.vy,sec:ns,offset:TOP-e.vy});
+      flow.forEach(function(o){if(o!==e&&o.placed&&o.n.parentNode===sec&&o.vy>=e.vy-0.5)put(o.n,ns,o.vy+TOP-e.vy);});
+      put(e.n,ns,TOP);
+      if(g&&TOP+e.H>BOT+0.1){var r2=split(e.n,ns,TOP,true);if(r2.sec!==ns)breaks.push({from:e.vy+e.H,sec:r2.sec,offset:r2.end-(e.vy+e.H)});}
+    });
+  });
+})();`;
+
 export function agreementHtml(t: AgreementTemplate, values: Record<string, string>, title: string): string {
-  const pages = t.pages.map((p, i) => `<section class="page" style="width:${p.w}mm;height:${p.h}mm">
-<img class="bg" src="${esc(p.src)}" alt="">${t.elements.filter((e) => e.page === i).map((e) => elementHtml(e, values)).join('')}</section>`).join('');
+  // the header and footer: on every page (also the pages a long table adds) — class "hf"
+  const bands = t.elements.filter((e) => e.zone).map((e) => elementHtml(e, values).replace('class="el', 'class="hf el')).join('');
+  const pages = t.pages.map((p, i) => {
+    const els = t.elements.filter((e) => e.page === i && !e.zone);
+    const area = flowArea(t, p);
+    // a page with a growing table lays itself out when printed (see the script below)
+    const flow = els.some((e) => GROWS(e.kind)) ? ` data-flow="1" data-top="${area.top}" data-bottom="${area.bottom}"` : '';
+    const inner = els.map((e) => elementHtml(e, values).replace('class="el', `data-y="${e.y}" data-h="${e.h}" class="el`)).join('');
+    return `<section class="page"${flow} style="width:${p.w}mm;height:${p.h}mm">
+${p.src ? `<img class="bg" src="${esc(p.src)}" alt="">` : ''}${bands}${inner}</section>`;
+  }).join('');
   const first = t.pages[0] ?? A4;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
+  const montserrat = t.elements.some((e) => /Montserrat/.test(e.font ?? ""));
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>${montserrat ? `<link rel="stylesheet" href="${MONTSERRAT_CSS}">` : ""}
 <style>
   @page{size:${first.w}mm ${first.h}mm;margin:0}
   *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -474,18 +919,25 @@ export function agreementHtml(t: AgreementTemplate, values: Record<string, strin
   .page{position:relative;overflow:hidden;background:#fff;margin:8mm auto;box-shadow:0 2px 12px rgba(0,0,0,.15);page-break-after:always;break-after:page}
   .page:last-child{page-break-after:auto;break-after:auto}
   .bg{position:absolute;inset:0;width:100%;height:100%}
+  .hf{position:absolute;object-fit:contain}
   .el{position:absolute;overflow:hidden}
   .t{white-space:pre-wrap;word-break:break-word;line-height:1.2;display:flex;align-items:center}
   @media print{html,body{background:#fff}.page{margin:0;box-shadow:none}}
 </style></head><body>${pages}
 <script>
-  // shrink any text that doesn't fit its box
-  document.querySelectorAll('.fit').forEach(function(el){
-    var s=parseFloat(el.style.fontSize),w=el.firstChild;
-    while(s>5&&(w.scrollWidth>el.clientWidth+1||w.offsetHeight>el.clientHeight+1)){s-=0.5;el.style.fontSize=s+'pt';}
-  });
-  var imgs=[].slice.call(document.images);
-  Promise.all(imgs.map(function(i){return i.complete?0:new Promise(function(r){i.onload=i.onerror=r;});}))
-    .then(function(){setTimeout(function(){window.print();},250);});
+  function layOut(){${FLOW_SCRIPT}
+    // shrink any text that doesn't fit its box
+    document.querySelectorAll('.fit').forEach(function(el){
+      var s=parseFloat(el.style.fontSize),w=el.firstChild;
+      while(s>5&&(w.scrollWidth>el.clientWidth+1||w.offsetHeight>el.clientHeight+1)){s-=0.5;el.style.fontSize=s+'pt';}
+    });
+  }
+  // a downloaded font (Montserrat) first — the sizes are measured with it (gives up after 4 s and uses the fallback)
+  var fonts=${montserrat ? `document.fonts?Promise.race([Promise.all(['400','700','italic 400','italic 700'].map(function(w){return document.fonts.load(w+' 12pt Montserrat');})),new Promise(function(r){setTimeout(r,4000);})]):Promise.resolve()` : 'Promise.resolve()'};
+  fonts.catch(function(){}).then(function(){
+    layOut();
+    var imgs=[].slice.call(document.images);
+    return Promise.all(imgs.map(function(i){return i.complete?0:new Promise(function(r){i.onload=i.onerror=r;});}));
+  }).then(function(){setTimeout(function(){window.print();},250);});
 </script></body></html>`;
 }

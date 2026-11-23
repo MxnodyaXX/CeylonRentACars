@@ -17,7 +17,9 @@ const TEAM_PAGES: Record<string, StaffAbility | StaffPart | (StaffAbility | Staf
   '/commissions': 'canFinanceCommissions', '/credit': 'canFinanceCredit', '/settlements': 'canFinancePayouts', '/accounts': 'canFinanceAccounts', '/referrals': 'canViewReferrals', '/expenses': 'canViewExpenses',
   '/owners': 'canViewOwners', '/drivers': 'canViewDrivers', '/customers': 'canViewCustomers', '/feedback': 'canViewFeedback',
   // booking e-Agreements: the overview + exceptions, and Finance's payment checks (any one of the abilities)
-  '/agreements': ['canViewInquiries', 'canSendAgreements', 'canVerifyPayments'],
+  '/agreements': ['canViewInquiries', 'canSendAgreements', 'canVerifyPayments', 'canAgreementWording'],
+  '/agreement-design': 'canAgreementDesign',
+  '/invoice-design': 'canDesignInvoice',
   '/payment-checks': ['canVerifyPayments', 'canTakePayments'],
   // Brian and IT only
   '/partners': false, '/website': false, '/whatsapp-setup': false, '/whatsapp-templates': false, '/permissions': false,
@@ -27,7 +29,7 @@ const TEAM_PAGES: Record<string, StaffAbility | StaffPart | (StaffAbility | Staf
 const OWNER_PAGES: Record<string, Parameters<ReturnType<typeof useAuthStore.getState>['can']>[0] | true | false> = {
   '/': true, '/vehicles': true, '/bookings': true, '/commissions': true, '/notifications': true, '/settings': true,
   // never for owners: Inquiries, Messages and Customers — the customers are the company's (lib/ownerPrivacy)
-  '/inquiries': false, '/messages': false, '/customers': false, '/sms-log': false, '/changes': false,
+  '/inquiries': false, '/messages': false, '/customers': false, '/sms-log': false, '/changes': false, '/agreement-design': false, '/invoice-design': false,
   '/expenses': 'canViewExpenses', '/drivers': 'canViewDrivers',
   '/handovers': 'canViewHandovers', '/referrals': 'canViewReferrals', '/incomplete': 'canViewIncomplete',
 };

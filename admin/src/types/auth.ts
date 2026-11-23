@@ -11,7 +11,11 @@ export type StaffAbility =
   // return a car under a breakdown hold to service (security/27_ready_by_team.sql)
   | 'canMarkVehicleReady'
   // booking e-Agreement (security/23_eagreement_functions.sql)
-  | 'canSendAgreements' | 'canRequestAdvance' | 'canVerifyPayments';
+  | 'canSendAgreements' | 'canRequestAdvance' | 'canVerifyPayments'
+  // change the agreements themselves: printed design, e-Agreement wording drafts (security/34_agreement_editors.sql)
+  | 'canEditAgreements'
+  // Settings → Invoice design: the printed invoice (security/35_invoice_design.sql)
+  | 'canDesignInvoice';
 
 /** One part of an ability that can be switched off on its own (Permissions → Team → open the ability).
  *  Not set = follows the ability. Checked in the app; the database checks the ability itself. */
@@ -19,7 +23,9 @@ export type StaffPart =
   | 'canBookCreate' | 'canBookEdit' | 'canBookCancel'
   | 'canPayRecord' | 'canPayRefund' | 'canPayDeposit' | 'canPayCharges'
   | 'canHandoverPickup' | 'canHandoverReturn'
-  | 'canFinanceCommissions' | 'canFinancePayouts' | 'canFinanceAccounts' | 'canFinanceCredit';
+  | 'canFinanceCommissions' | 'canFinancePayouts' | 'canFinanceAccounts' | 'canFinanceCredit'
+  // these two are checked by the database too (34)
+  | 'canAgreementDesign' | 'canAgreementWording';
 export type StaffPerms = Partial<Record<StaffAbility | StaffPart, boolean>>;
 
 export interface AppUser {

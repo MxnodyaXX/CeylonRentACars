@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  AlignCenter, AlignLeft, AlignRight, ArrowLeft, Bold, Check, Copy, Files, Image as ImageIcon, Italic, Minus, PenLine,
-  Printer, ReceiptText, Save, Square, Trash2, Type, Undo2, Upload, ZoomIn, ZoomOut,
+  AlignCenter, AlignLeft, AlignRight, ArrowLeft, Bold, Check, Circle, Copy, Files, Image as ImageIcon, Italic, ListOrdered, Minus, PenLine,
+  FilePlus2, PanelBottom, PanelTop, Printer, ReceiptText, Save, Square, Table2, Trash2, Type, Undo2, Upload, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import Header from '../components/layout/Header';
 import Select, { type SelectOption } from '../components/ui/Select';
@@ -12,9 +12,12 @@ import { toast } from '../store/useToast';
 import { bookingNo } from '../lib/bookingRecord';
 import {
   A4, DEFAULT_FONT, FIELDS, FONTS, SAMPLE_VALUES, TERM_FIELDS, agreementHtml, agreementValues, applyTerms, breakdownHtml, emptyTemplate, fieldLabel, fillText, imageToPage, isTicked,
-  loadAgreementTemplate, pdfToPages, saveAgreementTemplate, uploadTemplateImage,
-  type AgreementTemplate, type TplElement, type TplKind,
+  loadAgreementTemplate, pdfToPages, saveAgreementTemplate, uploadTemplateImage, GROWS, flowArea, shapeRadius, zoneBox,
+  deleteSavedDesign, loadDesignLibrary, saveDesignAs, INVOICE_GROUP, TABLE_COLS, TABLE_DEFAULTS, invoiceTableHtml, summaryTableHtml, SUMMARY_ROWS,
+  type AgreementTemplate, type DocKind, type SavedDesign, type TplElement, type TplKind,
 } from '../lib/agreementTemplate';
+import type { StaffPart, StaffAbility } from '../types/auth';
+import Modal from '../components/ui/Modal';
 import { askConfirm } from '../lib/dialog';
 
 /* A scribble shown for signatures in the sample preview */
@@ -23,7 +26,17 @@ const PT_MM = 0.3528;          // 1pt in mm
 const snap = (n: number) => Math.round(n * 2) / 2;
 const uid = () => `e${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-const KIND_NAME: Record<TplKind, string> = { text: 'Text', box: 'Box', line: 'Line', check: 'Tick', signature: 'Signature', image: 'Image', breakdown: 'Breakdown' };
+const KIND_NAME: Record<TplKind, string> = { text: 'Text', box: 'Box', line: 'Line', check: 'Tick', signature: 'Signature', image: 'Image', breakdown: 'Breakdown', rentalTable: 'Table', chargesTable: 'Table', summaryTable: 'Table' };
+const isTable = (k: TplKind) => k === 'rentalTable' || k === 'chargesTable' || k === 'summaryTable';
+const isTextLike = (k: TplKind) => k === 'text' || k === 'breakdown' || isTable(k);
+
+/** What differs between the agreement and the invoice designer */
+const COPY: Record<DocKind, { title: string; subtitle: string; noun: string; Noun: string; perm: StaffAbility | StaffPart; permText: string; print: string }> = {
+  agreement: { title: 'Agreement design', subtitle: "Your rental agreement with the booking details filled in when it's printed", noun: 'agreement', Noun: 'Agreement',
+    perm: 'canAgreementDesign', permText: 'Changing the agreement design needs the “Edit agreements → Printed agreement design” permission.', print: 'Print agreement' },
+  invoice: { title: 'Invoice design', subtitle: "Your invoice with the booking's amounts filled in when it's printed", noun: 'invoice', Noun: 'Invoice',
+    perm: 'canDesignInvoice', permText: 'Changing the invoice design needs the “Edit invoice design” permission.', print: 'Print invoice' },
+};
 
 function elementName(el: TplElement) {
   if (el.kind === 'text') {
@@ -34,6 +47,9 @@ function elementName(el: TplElement) {
   if (el.kind === 'check') return `Tick if ${fieldLabel(el.field ?? '')} = ${el.equals || '…'}`;
   if (el.kind === 'signature') return el.field === 'return' ? 'Customer signature (return)' : 'Customer signature (handover)';
   if (el.kind === 'breakdown') return 'Charge breakdown (how the total was worked out)';
+  if (el.kind === 'rentalTable') return 'Rental days table';
+  if (el.kind === 'chargesTable') return 'Charges & deductions table';
+  if (el.kind === 'summaryTable') return 'Payment summary';
   if (el.kind === 'box') return el.fill === '#ffffff' ? 'White box (cover)' : 'Box';
   return KIND_NAME[el.kind];
 }
@@ -45,7 +61,11 @@ const TICK_CHOICES: Record<string, string[]> = {
   tripType: ['Self drive', 'With driver'],
 };
 
-const fieldOptions: SelectOption[] = FIELDS.map((f) => ({ value: f.key, label: f.label, sub: `{{${f.key}}}`, group: f.group }));
+/** the agreement: every field but the invoice's own; the invoice: its own first, no company terms */
+const FIELD_OPTIONS: Record<DocKind, SelectOption[]> = {
+  agreement: FIELDS.filter((f) => f.group !== INVOICE_GROUP).map((f) => ({ value: f.key, label: f.label, sub: `{{${f.key}}}`, group: f.group })),
+  invoice: FIELDS.filter((f) => !TERM_FIELDS.includes(f)).map((f) => ({ value: f.key, label: f.label, sub: `{{${f.key}}}`, group: f.group })),
+};
 
 /** Text that shrinks until it fits its box (like the printed copy) */
 function FitText({ el, text, scale, html }: { el: TplElement; text: string; scale: number; html?: string }) {
@@ -80,8 +100,10 @@ type Drag = { id: string; mode: 'move' | 'resize'; sx: number; sy: number; ox: n
 /** the box drawn on an empty part of the page to pick several things (mm) */
 type Band = { x0: number; y0: number; x1: number; y1: number };
 
-export default function AgreementDesign() {
+export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }) {
   const { bookings, vehicles, owners, drivers } = useStore();
+  const copy = COPY[doc];
+  const fieldOptions = FIELD_OPTIONS[doc];
   const me = useAuthStore((s) => s.currentUser?.name) ?? 'Admin';
 
   const [tpl, setTpl] = useState<AgreementTemplate>(emptyTemplate());
@@ -102,13 +124,14 @@ export default function AgreementDesign() {
   const wrap = useRef<HTMLDivElement>(null);
   const [wrapW, setWrapW] = useState(800);
   const fileIn = useRef<HTMLInputElement>(null), imgIn = useRef<HTMLInputElement>(null);
+  const [libOpen, setLibOpen] = useState(false);
 
   useEffect(() => {
-    loadAgreementTemplate(true)
+    loadAgreementTemplate(true, doc)
       .then((t) => { if (t) setTpl(t); })
-      .catch((e) => toast.error('Could not load the agreement design', e?.message))
+      .catch((e) => toast.error(`Could not load the ${copy.noun} design`, e?.message))
       .finally(() => setLoaded(true));
-  }, []);
+  }, [doc]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const el = wrap.current;
@@ -116,7 +139,7 @@ export default function AgreementDesign() {
     const ro = new ResizeObserver(() => setWrapW(el.clientWidth));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [loaded]);
+  }, [loaded, tpl.pages.length > 0]);   // the canvas appears only once there's a page — measure it then (first upload)
 
   useEffect(() => {
     if (!dirty) return;
@@ -151,7 +174,8 @@ export default function AgreementDesign() {
   const page = tpl.pages[pageIdx] ?? null;
   const pageW = page?.w ?? A4.w, pageH = page?.h ?? A4.h;
   const scale = Math.max(1, ((wrapW - 24) / pageW) * zoom);     // px per mm
-  const onPage = tpl.elements.filter((e) => e.page === pageIdx);
+  // this page's things, and the header's / footer's (they're on every page)
+  const onPage = tpl.elements.filter((e) => e.zone || e.page === pageIdx);
   const selected = tpl.elements.find((e) => e.id === sel) ?? null;
   const selSet = new Set(sels);
   const selEls = tpl.elements.filter((e) => selSet.has(e.id));
@@ -177,11 +201,15 @@ export default function AgreementDesign() {
 
   /* ---------- adding ---------- */
   const add = (kind: TplKind, extra: Partial<TplElement> = {}) => {
-    if (!page) { toast.warning('Upload the agreement first', 'Add the PDF of your agreement, then place fields on it.'); return; }
+    if (!page) { toast.warning(`Upload the ${copy.noun} first`, `Add the PDF of your ${copy.noun}, then place fields on it.`); return; }
     // drop it near the top of what's on screen
     const scrollTop = wrap.current?.scrollTop ?? 0;
-    const y = Math.min(pageH - 20, snap(scrollTop / scale + 30));
-    const base: TplElement = { id: uid(), page: pageIdx, kind, x: 40, y, w: 70, h: 6 };
+    // in the header / footer: just inside it; on the page: near the top of what's on screen
+    const hb = zoneBox(tpl, 'header'), fb = zoneBox(tpl, 'footer');
+    const y = addTo === 'header' ? snap(hb ? Math.min(hb.bottom, 40) - 8 : 4)
+      : addTo === 'footer' ? snap(fb ? fb.top + 2 : pageH - 25)
+      : Math.min(pageH - 20, snap(scrollTop / scale + 30));
+    const base: TplElement = { id: uid(), page: pageIdx, kind, x: 40, y: Math.max(0, y), w: 70, h: 6, ...(addTo !== 'page' && !GROWS(kind) ? { zone: addTo } : {}) };
     const el: TplElement = {
       ...base,
       ...(kind === 'text' ? { text: 'Text', size: 10, fit: true } : {}),
@@ -191,6 +219,9 @@ export default function AgreementDesign() {
       ...(kind === 'signature' ? { w: 45, h: 14, field: 'pickup' } : {}),
       ...(kind === 'image' ? { w: 40, h: 25 } : {}),
       ...(kind === 'breakdown' ? { w: 100, h: 30, size: 9, fit: true, color: '#0b1a3a' } : {}),
+      ...(kind === 'rentalTable' ? { x: 12, w: 186, h: 22, size: 10, fit: true, color: '#111111', ...TABLE_DEFAULTS.rentalTable } : {}),
+      ...(kind === 'chargesTable' ? { x: 12, w: 186, h: 40, size: 10, fit: true, color: '#111111', ...TABLE_DEFAULTS.chargesTable } : {}),
+      ...(kind === 'summaryTable' ? { x: 90, w: 108, h: 42, size: 10, fit: true, color: '#111111', text: 'Rs. ' } : {}),
       ...extra,
     };
     commit((t) => ({ ...t, elements: [...t.elements, el] }));
@@ -287,8 +318,7 @@ export default function AgreementDesign() {
   const uploadAgreement = async (files: FileList | null) => {
     if (!files?.length) return;
     const list = Array.from(files);
-    if (tpl.pages.length && !await askConfirm(`Replace the ${tpl.pages.length} page${tpl.pages.length === 1 ? '' : 's'} with the new upload? The fields you placed stay on the same page numbers.`)) return;
-    try {
+    if (tpl.pages.length && !await askConfirm(`Replace the ${tpl.pages.length} page${tpl.pages.length === 1 ? '' : 's'} with the new upload? The fields you placed stay on the same page numbers.`)) return;    try {
       const rendered: { blob: Blob; w: number; h: number }[] = [];
       for (const f of list) {
         if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
@@ -300,15 +330,47 @@ export default function AgreementDesign() {
       const pages: AgreementTemplate['pages'] = [];
       for (let i = 0; i < rendered.length; i++) {
         setBusy(`Saving page ${i + 1} of ${rendered.length}…`);
-        const src = await uploadTemplateImage(rendered[i].blob, `page-${i + 1}.jpg`);
+        const src = await uploadTemplateImage(rendered[i].blob, `page-${i + 1}.jpg`, doc);
         pages.push({ src, w: rendered[i].w, h: rendered[i].h });
       }
       commit((t) => ({ ...t, pages }));
       setPageIdx(0);
       toast.success(`${pages.length} page${pages.length === 1 ? '' : 's'} added`, 'Now add fields where the details go, then Save.');
     } catch (e) {
-      toast.error('Could not add the agreement', (e as Error)?.message);
+      toast.error(`Could not add the ${copy.noun}`, (e as Error)?.message);
     } finally { setBusy(''); }
+  };
+
+  /** A blank A4 page (for an invoice made of a header, a footer and fields, with no uploaded PDF) */
+  const addBlankPage = () => {
+    commit((t) => ({ ...t, pages: [...t.pages, { src: '', w: A4.w, h: A4.h }] }));
+    setPageIdx(tpl.pages.length);
+  };
+
+  /** where new things go: this page, or the header / footer (printed on every page) */
+  const [addTo, setAddTo] = useState<'page' | 'header' | 'footer'>('page');
+
+  /** a picture in the header / footer: the full page width, right at the top / bottom (move and resize it like anything else) */
+  const addBandPicture = async (which: 'header' | 'footer', blob: Blob, name: string) => {
+    try {
+      setBusy(`Saving the ${which} picture…`);
+      const url = URL.createObjectURL(blob);
+      const shape = await new Promise<number>((res, rej) => { const i = new Image(); i.onload = () => res(i.naturalHeight / i.naturalWidth); i.onerror = () => rej(new Error('That picture could not be read.')); i.src = url; });
+      URL.revokeObjectURL(url);
+      const src = await uploadTemplateImage(blob, name, doc);
+      const h = +(pageW * shape).toFixed(1);
+      const el: TplElement = { id: uid(), page: 0, kind: 'image', zone: which, src, x: 0, y: which === 'header' ? 0 : +(pageH - h).toFixed(1), w: pageW, h };
+      commit((t) => ({ ...t, elements: [...t.elements, el] }));
+      setSel(el.id);
+    } catch (e) { toast.error(`Could not add the ${which} picture`, (e as Error)?.message); }
+    finally { setBusy(''); }
+  };
+  const addOurBand = async (which: 'header' | 'footer') => {
+    try {
+      const r = await fetch(`${import.meta.env.BASE_URL}img/invoice-${which}.png`);
+      if (!r.ok) throw new Error(`The ${which} picture is missing.`);
+      await addBandPicture(which, await r.blob(), `invoice-${which}.png`);
+    } catch (e) { toast.error(`Could not add the ${which} picture`, (e as Error)?.message); }
   };
 
   const uploadImage = async (files: FileList | null) => {
@@ -316,7 +378,7 @@ export default function AgreementDesign() {
     if (!f) return;
     try {
       setBusy('Saving the picture…');
-      const src = await uploadTemplateImage(f, f.name.replace(/[^\w.-]/g, '_'));
+      const src = await uploadTemplateImage(f, f.name.replace(/[^\w.-]/g, '_'), doc);
       if (selected?.kind === 'image') patch(selected.id, { src }); else add('image', { src });
     } catch (e) { toast.error('Could not save the picture', (e as Error)?.message); }
     finally { setBusy(''); }
@@ -325,9 +387,9 @@ export default function AgreementDesign() {
   async function save() {
     setSaving(true);
     try {
-      await saveAgreementTemplate({ ...tpl, updatedBy: me });
+      await saveAgreementTemplate({ ...tpl, updatedBy: me }, doc);
       setDirty(false);
-      toast.success('Agreement design saved', 'Print agreement on any booking now fills it in.');
+      toast.success(`${copy.Noun} design saved`, `${copy.print} on any booking now fills it in.`);
     } catch (e) {
       toast.error('Could not save', (e as Error)?.message || 'Try again.');
     } finally { setSaving(false); }
@@ -335,14 +397,15 @@ export default function AgreementDesign() {
 
   const testPrint = () => {
     if (!tpl.pages.length) return;
-    const v = values ?? { ...Object.fromEntries(FIELDS.map((f) => [f.key, `{{${f.key}}}`])), breakdown: SAMPLE_VALUES.breakdown };
+    const v = values ?? { ...Object.fromEntries(FIELDS.map((f) => [f.key, `{{${f.key}}}`])),
+      breakdown: SAMPLE_VALUES.breakdown, rentalTable: SAMPLE_VALUES.rentalTable, chargesTable: SAMPLE_VALUES.chargesTable, summaryTable: SAMPLE_VALUES.summaryTable };
     const w = window.open('', '_blank', 'width=900,height=1100');
     if (!w) { toast.error('The print window was blocked', 'Allow pop-ups for this site.'); return; }
-    w.document.write(agreementHtml(tpl, v, 'Agreement test print'));
+    w.document.write(agreementHtml(tpl, v, `${copy.Noun} test print`));
     w.document.close();
   };
 
-  if (!useAuthStore.getState().isAdmin()) return <p className="text-sm text-navy-500">Only the admin can change the agreement design.</p>;
+  if (!useAuthStore.getState().can(copy.perm)) return <p className="text-sm text-navy-500">{copy.permText}</p>;
 
   /* ---------- element on the canvas ---------- */
   const renderEl = (el: TplElement) => {
@@ -354,12 +417,20 @@ export default function AgreementDesign() {
       body = <FitText el={el} text={values ? fillText(raw, values) : raw} scale={scale} />;
     } else if (el.kind === 'breakdown') {
       body = <FitText el={{ ...el, size: el.size || 9 }} text="" html={breakdownHtml(el, (values ?? SAMPLE_VALUES).breakdown)} scale={scale} />;
+    } else if (GROWS(el.kind)) {
+      // field names: the sample rows, so the table's look can be set before any booking.
+      // It shows as tall as its rows need (like the print) — what's below moves down when printed.
+      const v = values ?? SAMPLE_VALUES;
+      const html = el.kind === 'summaryTable' ? summaryTableHtml(el, v.summaryTable) : invoiceTableHtml(el, v[el.kind]);
+      body = <div style={{ position: 'absolute', left: 0, top: 0, width: '100%', minHeight: '100%', fontSize: (el.size || 10) * PT_MM * scale, lineHeight: 1.2 }}
+                  dangerouslySetInnerHTML={{ __html: html }} />;
     } else if (el.kind === 'box') {
-      body = <div style={{ position: 'absolute', inset: 0, background: el.fill || 'transparent', border: el.border ? `${Math.max(1, 0.3 * scale)}px solid ${el.border}` : undefined }} />;
+      const r = el.ellipse ? '50%' : el.radius ? el.radius * scale : 0;
+      body = <div style={{ position: 'absolute', inset: 0, background: el.fill || 'transparent', borderRadius: r, border: el.border ? `${Math.max(1, (el.borderW ?? 0.3) * scale)}px solid ${el.border}` : undefined }} />;
     } else if (el.kind === 'line') {
       body = <div style={{ position: 'absolute', inset: 0, background: el.color || '#111' }} />;
     } else if (el.kind === 'image') {
-      body = el.src ? <img src={el.src} alt="" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain' }} /> : <div className="absolute inset-0 bg-navy-100/60 grid place-items-center text-[10px] text-navy-500">Image</div>;
+      body = el.src ? <img src={el.src} alt="" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: el.radius ? el.radius * scale : 0 }} /> : <div className="absolute inset-0 bg-navy-100/60 grid place-items-center text-[10px] text-navy-500">Image</div>;
     } else if (el.kind === 'signature') {
       const s = values?.[`sig:${el.field || 'pickup'}`];
       body = s ? <img src={s} alt="" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain', objectPosition: 'left center' }} />
@@ -379,9 +450,10 @@ export default function AgreementDesign() {
         </>
       );
     }
-    const outline = isSel ? 'outline outline-2 outline-sky-500' : values ? 'hover:outline hover:outline-1 hover:outline-sky-300' : 'outline outline-1 outline-dashed outline-violet-400/70 hover:outline-sky-400';
+    const outline = isSel ? 'outline outline-2 outline-sky-500' : values ? 'hover:outline hover:outline-1 hover:outline-sky-300'
+      : el.zone ? 'outline outline-1 outline-dashed outline-amber-500/80 hover:outline-sky-400' : 'outline outline-1 outline-dashed outline-violet-400/70 hover:outline-sky-400';
     return (
-      <div key={el.id} style={style} className={`${outline} ${!values && (el.kind === 'text' || el.kind === 'breakdown') ? 'bg-violet-50/40' : ''}`}
+      <div key={el.id} style={style} className={`${outline} ${!values && isTextLike(el.kind) ? 'bg-violet-50/40' : ''}`}
            onPointerDown={(e) => startDrag(e, el, 'move')}>
         {body}
         {el.id === sel && (
@@ -403,7 +475,7 @@ export default function AgreementDesign() {
     const defSize = (e: TplElement) => e.size ?? (e.kind === 'breakdown' ? 9 : 10);
     const size = same(defSize), font = same((e) => e.font || DEFAULT_FONT), lh = same((e) => e.lineHeight || 1.2), ls = same((e) => e.letterSpacing || 0);
     const color = same((e) => e.color || '#111111'), align = same((e) => e.align || 'left'), bold = same((e) => !!e.bold), italic = same((e) => !!e.italic), fit = same((e) => e.fit !== false);
-    const onlyTables = els.every((e) => e.kind === 'breakdown');
+    const onlyTables = els.every((e) => e.kind === 'breakdown' || isTable(e.kind));
     const lab = 'text-[11px] text-navy-400';
     const inp = 'input !py-1 !px-2 text-xs mt-0.5';
     return (
@@ -441,9 +513,9 @@ export default function AgreementDesign() {
             <button type="button" onClick={() => set({ italic: !italic })} className={tog(italic === true)}><Italic size={13} /></button>
           </div>
         )}
-        <label className="flex items-center gap-2 text-xs text-navy-600">
+        {!els.every((e) => GROWS(e.kind)) && <label className="flex items-center gap-2 text-xs text-navy-600">
           <input type="checkbox" checked={fit === true} ref={(i) => { if (i) i.indeterminate = fit === undefined; }} onChange={(e) => set({ fit: e.target.checked })} /> Make long text smaller to fit the box
-        </label>
+        </label>}
       </div>
     );
   };
@@ -478,19 +550,35 @@ export default function AgreementDesign() {
 
   return (
     <div>
-      <Header title="Agreement design" subtitle="Your rental agreement with the booking details filled in when it's printed" />
+      <Header title={copy.title} subtitle={copy.subtitle} />
 
       {/* toolbar */}
       <div className="sticky top-0 z-20 -mx-1 px-1 py-2 bg-[var(--app-bg,#f8fafc)]/95 backdrop-blur flex flex-wrap items-center gap-2 mb-3">
         <Link to="/settings" className={btn}><ArrowLeft size={13} /> Settings</Link>
-        <button type="button" className={btn} onClick={() => fileIn.current?.click()} disabled={!!busy}><Upload size={13} /> {tpl.pages.length ? 'Replace agreement' : 'Upload agreement (PDF)'}</button>
+        <button type="button" className={btn} onClick={() => fileIn.current?.click()} disabled={!!busy}><Upload size={13} /> {tpl.pages.length ? `Replace ${copy.noun}` : `Upload ${copy.noun} (PDF)`}</button>
         <input ref={fileIn} type="file" accept="application/pdf,image/*" multiple hidden onChange={(e) => { void uploadAgreement(e.target.files); e.target.value = ''; }} />
+        {doc === 'invoice' && <button type="button" className={btn} onClick={addBlankPage} title="An empty A4 page — the header and footer are added on it"><FilePlus2 size={13} /> Blank page</button>}
         {tpl.pages.length > 0 && <>
         <span className="w-px h-6 bg-navy-100" />
+        <div className="inline-flex items-center rounded-lg border border-navy-100 bg-white p-0.5 text-xs" role="group" aria-label="Add to">
+          <span className="px-1.5 text-[11px] text-navy-400">Add to</span>
+          {([['page', 'This page'], ['header', 'Header'], ['footer', 'Footer']] as const).map(([z, label]) => (
+            <button key={z} type="button" aria-pressed={addTo === z} onClick={() => setAddTo(z)}
+                    title={z === 'page' ? 'New things go on this page' : `New things go in the ${z} — printed on every page`}
+                    className={`rounded-md px-2 py-1 font-semibold ${addTo === z ? (z === 'page' ? 'bg-navy-800 text-white' : 'bg-amber-500 text-white') : 'text-navy-600 hover:bg-navy-50'}`}>{label}</button>
+          ))}
+        </div>
         <div className="w-56"><Select value="" onChange={(k) => k && addField(k)} options={fieldOptions} placeholder="+ Add a booking field" searchable /></div>
-        <button type="button" className={btn} onClick={() => add('breakdown')} title="How the total rental charge was worked out — each item with its amount, then the total"><ReceiptText size={13} /> Charge breakdown</button>
+        {doc === 'invoice' ? <>
+          <button type="button" className={btn} onClick={() => add('rentalTable')} title="Description · Quantity · Rate · Amount — the rental days × the rate (a part day on its own line)"><Table2 size={13} /> Rental days table</button>
+          <button type="button" className={btn} onClick={() => add('chargesTable')} title="No. · Description · Type · Amount — extra charges, discounts, the security deposit and the advance already received"><ListOrdered size={13} /> Charges &amp; deductions table</button>
+          <button type="button" className={btn} onClick={() => add('summaryTable')} title="Total charges, less the advance, amount payable, security deposit — the important lines on a coloured band"><ReceiptText size={13} /> Payment summary</button>
+        </> : (
+          <button type="button" className={btn} onClick={() => add('breakdown')} title="How the total rental charge was worked out — each item with its amount, then the total"><ReceiptText size={13} /> Charge breakdown</button>
+        )}
         <button type="button" className={btn} onClick={() => add('text')}><Type size={13} /> Text</button>
-        <button type="button" className={btn} onClick={() => add('box')} title="A white box covers the dotted line or old text under it"><Square size={13} /> Box</button>
+        <button type="button" className={btn} onClick={() => add('box')} title="A box — a coloured shape, or a white box over the dotted line or old text under it"><Square size={13} /> Box</button>
+        <button type="button" className={btn} onClick={() => add('box', { w: 20, h: 20, fill: '#d03b3b', border: '', ellipse: true })} title="A circle or oval (stretch it for an oval)"><Circle size={13} /> Circle</button>
         <button type="button" className={btn} onClick={() => add('line')}><Minus size={13} /> Line</button>
         <button type="button" className={btn} onClick={() => add('check')} title="A tick that shows only when a field matches — e.g. ☐ Daily"><Check size={13} /> Tick box</button>
         <button type="button" className={btn} onClick={() => add('signature')}><PenLine size={13} /> Signature</button>
@@ -498,6 +586,8 @@ export default function AgreementDesign() {
         <input ref={imgIn} type="file" accept="image/*" hidden onChange={(e) => { void uploadImage(e.target.files); e.target.value = ''; }} />
         </>}
         <span className="flex-1" />
+        {tpl.name && <span className="text-xs text-navy-500" title="The saved template this design came from">Template: <b className="text-navy-800">{tpl.name}</b></span>}
+        <button type="button" className={btn} onClick={() => setLibOpen(true)} title="Save this design under a name, open a saved one, or copy its fields"><Files size={13} /> Templates</button>
         <button type="button" className={btn} onClick={undo} title="Undo (Ctrl+Z)"><Undo2 size={13} /></button>
         <button type="button" className={btn} onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))} title="Zoom out"><ZoomOut size={13} /></button>
         <span className="text-xs text-navy-500 w-10 text-center">{Math.round(zoom * 100)}%</span>
@@ -509,15 +599,37 @@ export default function AgreementDesign() {
         </button>
       </div>
       {busy && <p className="mb-3 text-xs font-semibold text-sky-700 bg-sky-50 rounded-lg px-3 py-2">{busy}</p>}
+      <TemplatesModal open={libOpen} onClose={() => setLibOpen(false)} tpl={tpl} me={me} doc={doc}
+        onOpen={(d) => { commit({ ...d.template, name: d.name }); setPageIdx(0); setSels([]); }}
+        onCopyFields={(d) => {
+          // this agreement's pages, the saved template's fields — a field on a page this agreement doesn't have is left out
+          const fields = d.template.elements.filter((e) => e.page < tpl.pages.length);
+          commit((t) => ({ ...t, elements: fields.map((e) => ({ ...e })), terms: d.template.terms ?? t.terms, name: d.name }));
+          setSels([]);
+          return d.template.elements.length - fields.length;
+        }} />
 
       {!loaded ? <p className="text-sm text-navy-400">Loading…</p> : !tpl.pages.length ? (
         <div className="rounded-2xl border-2 border-dashed border-navy-200 bg-white p-10 text-center max-w-2xl mx-auto">
           <Files size={34} className="mx-auto text-navy-300" />
-          <p className="mt-3 font-semibold text-navy-800">Upload your rental agreement</p>
-          <p className="mt-1 text-sm text-navy-500">Choose the agreement PDF (or a picture of each page). Then add booking fields on the dotted lines —
-            name, NIC, vehicle, dates, amounts… When a booking's agreement is printed, the fields are filled in from that booking.</p>
-          <button type="button" onClick={() => fileIn.current?.click()} disabled={!!busy}
-                  className="mt-5 inline-flex items-center gap-2 rounded-xl bg-navy-800 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Upload size={15} /> Upload agreement</button>
+          {doc === 'invoice' ? <>
+            <p className="mt-3 font-semibold text-navy-800">Upload your invoice design</p>
+            <p className="mt-1 text-sm text-navy-500">Choose the invoice PDF (or a picture of it) — your logo, headings and boxes, with the places for the details left empty.
+              Then add the fields (name, vehicle, dates, invoice no.…), the rental days table and the charges &amp; deductions table. Print invoice on a booking fills them in.</p>
+          </> : <>
+            <p className="mt-3 font-semibold text-navy-800">Upload your rental agreement</p>
+            <p className="mt-1 text-sm text-navy-500">Choose the agreement PDF (or a picture of each page). Then add booking fields on the dotted lines —
+              name, NIC, vehicle, dates, amounts… When a booking's agreement is printed, the fields are filled in from that booking.</p>
+          </>}
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <button type="button" onClick={() => fileIn.current?.click()} disabled={!!busy}
+                    className="inline-flex items-center gap-2 rounded-xl bg-navy-800 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Upload size={15} /> Upload {copy.noun}</button>
+            {doc === 'invoice' && (
+              <button type="button" onClick={addBlankPage} disabled={!!busy}
+                      className="inline-flex items-center gap-2 rounded-xl border border-navy-200 bg-white px-4 py-2.5 text-sm font-semibold text-navy-800 disabled:opacity-50"><FilePlus2 size={15} /> Start with a blank page</button>
+            )}
+          </div>
+          {doc === 'invoice' && <p className="mt-2 text-xs text-navy-400">A blank page + your header and footer pictures: the header and footer print on every page.</p>}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[110px_minmax(0,1fr)_300px] gap-4 items-start">
@@ -528,7 +640,8 @@ export default function AgreementDesign() {
               return (
                 <button key={i} type="button" onClick={() => { setPageIdx(i); setSel(null); }}
                         className={`relative shrink-0 w-20 lg:w-full rounded-lg overflow-hidden border-2 bg-white ${i === pageIdx ? 'border-sky-500' : 'border-transparent hover:border-navy-200'}`}>
-                  <img src={p.src} alt="" className="w-full block" loading="lazy" />
+                  {p.src ? <img src={p.src} alt="" className="w-full block" loading="lazy" />
+                    : <div className="w-full grid place-items-center text-[10px] text-navy-300" style={{ aspectRatio: `${p.w} / ${p.h}` }}>Blank</div>}
                   <span className="absolute left-1 top-1 rounded bg-navy-900/80 px-1.5 text-[10px] font-semibold text-white">{i + 1}</span>
                   {n > 0 && <span className="absolute right-1 top-1 rounded bg-violet-600 px-1.5 text-[10px] font-semibold text-white">{n}</span>}
                 </button>
@@ -540,7 +653,27 @@ export default function AgreementDesign() {
           <div ref={wrap} className="rounded-2xl bg-navy-100/60 p-3 overflow-auto max-h-[calc(100vh-170px)]" onPointerDown={() => setSels([])}>
             {page && (
               <div className="relative mx-auto bg-white shadow-lg select-none" style={{ width: pageW * scale, height: pageH * scale }} onPointerDown={startBand}>
-                <img src={page.src} alt="" draggable={false} className="absolute inset-0 w-full h-full pointer-events-none" />
+                {page.src && <img src={page.src} alt="" draggable={false} className="absolute inset-0 w-full h-full pointer-events-none" />}
+                {(['header', 'footer'] as const).map((z) => {
+                  // the header / footer area, tinted — what's in it prints on every page
+                  const zb = zoneBox(tpl, z);
+                  if (!zb) return null;
+                  return (
+                    <div key={z} className={`absolute inset-x-0 pointer-events-none ${addTo === z ? 'bg-amber-200/25' : 'bg-amber-100/15'}`} style={{ top: zb.top * scale, height: (zb.bottom - zb.top) * scale }}>
+                      <span className={`absolute left-1 ${z === 'header' ? 'bottom-0 translate-y-full' : 'top-0 -translate-y-full'} rounded bg-amber-500/90 px-1 text-[9px] font-semibold text-white`}>{z === 'header' ? 'Header' : 'Footer'} · every page</span>
+                    </div>
+                  );
+                })}
+                {(zoneBox(tpl, 'header') || zoneBox(tpl, 'footer') || onPage.some((e) => GROWS(e.kind))) && (() => {
+                  // where a table that runs long carries on: under the header, above the footer
+                  const a = flowArea(tpl, { w: pageW, h: pageH });
+                  return <>
+                    <div className="absolute inset-x-0 border-t border-dashed border-rose-300 pointer-events-none" style={{ top: a.bottom * scale }}>
+                      <span className="absolute right-1 -top-4 text-[9px] font-semibold text-rose-400">page ends here — more goes on a new page</span>
+                    </div>
+                    {zoneBox(tpl, 'header') && <div className="absolute inset-x-0 border-t border-dashed border-sky-300 pointer-events-none" style={{ top: a.top * scale }} />}
+                  </>;
+                })()}
                 {onPage.map(renderEl)}
                 {band && <div className="absolute border border-sky-500 bg-sky-400/10 pointer-events-none" style={{ left: Math.min(band.x0, band.x1) * scale, top: Math.min(band.y0, band.y1) * scale, width: Math.abs(band.x1 - band.x0) * scale, height: Math.abs(band.y1 - band.y0) * scale }} />}
               </div>
@@ -556,7 +689,7 @@ export default function AgreementDesign() {
             </div>
 
             {selEls.length > 1 ? (() => {
-              const texts = selEls.filter((e) => e.kind === 'text' || e.kind === 'breakdown');
+              const texts = selEls.filter((e) => isTextLike(e.kind));
               const a = 'rounded-lg border border-navy-100 bg-white px-2 py-1.5 text-[11px] font-semibold text-navy-700 hover:bg-navy-50';
               return (
                 <div className="rounded-2xl bg-white border border-sky-200 p-3 space-y-3">
@@ -624,6 +757,93 @@ export default function AgreementDesign() {
                   </>
                 )}
 
+                {(selected.kind === 'rentalTable' || selected.kind === 'chargesTable') && (() => {
+                  const k = selected.kind as 'rentalTable' | 'chargesTable';
+                  const def = TABLE_DEFAULTS[k];
+                  const cols = TABLE_COLS[k].map((d, i) => selected.cols?.[i] ?? d);
+                  const headFill = selected.headFill ?? def.headFill ?? '';
+                  const line = selected.border ?? def.border ?? '';
+                  const lab = 'text-[11px] text-navy-400';
+                  const tick = 'flex items-center gap-2 text-xs text-navy-600';
+                  return (
+                    <>
+                      <p className="text-[11px] text-navy-500">{k === 'rentalTable'
+                        ? <>The rental: days (or months) × the rate, and the amount. A part day prints on its own line. Fills from each booking.</>
+                        : <>Each extra charge (extra km, driver, fines…), discounts, the security deposit, and the advance already received — numbered, with its type. Only what the booking has is printed.</>}
+                        {' '}Make the box as big as the space on your invoice.</p>
+                      {k === 'rentalTable' && (
+                        <label className={`block ${lab}`}>Description wording
+                          <input className="input !py-1 text-xs mt-0.5" value={selected.text ?? def.text ?? ''} onChange={(e) => patch(selected.id, { text: e.target.value }, false)} />
+                        </label>
+                      )}
+                      <div>
+                        <p className={lab}>Column headings</p>
+                        <div className="grid grid-cols-2 gap-1.5 mt-0.5">
+                          {cols.map((c, i) => (
+                            <input key={i} className="input !py-1 !px-2 text-xs" aria-label={`Column ${i + 1} heading`} value={c}
+                                   onChange={(e) => patch(selected.id, { cols: cols.map((x, j) => (j === i ? e.target.value : x)) }, false)} />
+                          ))}
+                        </div>
+                      </div>
+                      <label className={tick}><input type="checkbox" checked={selected.showHead !== false} onChange={(e) => patch(selected.id, { showHead: e.target.checked })} /> Heading row</label>
+                      <div className="flex flex-wrap items-end gap-3">
+                        <label className={lab}>Heading fill
+                          <input className="block mt-0.5 h-7 w-10 rounded border border-navy-100" type="color" value={headFill || '#333333'} onChange={(e) => patch(selected.id, { headFill: e.target.value }, false)} />
+                        </label>
+                        <label className={`${tick} pb-1`}><input type="checkbox" checked={!headFill} onChange={(e) => patch(selected.id, { headFill: e.target.checked ? '' : '#333333', headColor: e.target.checked ? selected.color || '#111111' : '#ffffff' })} /> No fill</label>
+                        <label className={lab}>Heading text
+                          <input className="block mt-0.5 h-7 w-10 rounded border border-navy-100" type="color" value={selected.headColor || def.headColor || '#ffffff'} onChange={(e) => patch(selected.id, { headColor: e.target.value }, false)} />
+                        </label>
+                        <label className={lab}>Lines
+                          <input className="block mt-0.5 h-7 w-10 rounded border border-navy-100" type="color" value={line || '#d4d4d8'} onChange={(e) => patch(selected.id, { border: e.target.value }, false)} />
+                        </label>
+                        <label className={`${tick} pb-1`}><input type="checkbox" checked={!line} onChange={(e) => patch(selected.id, { border: e.target.checked ? '' : '#d4d4d8' })} /> No lines</label>
+                      </div>
+                      {k === 'chargesTable' && <>
+                        <label className={tick}><input type="checkbox" checked={selected.showDeposit !== false} onChange={(e) => patch(selected.id, { showDeposit: e.target.checked })} /> Security deposit line</label>
+                        <label className={tick}><input type="checkbox" checked={selected.showPayments !== false} onChange={(e) => patch(selected.id, { showPayments: e.target.checked })} /> Advance / payments already received (as deductions)</label>
+                      </>}
+                      {styleControls([selected])}
+                    </>
+                  );
+                })()}
+
+                {selected.kind === 'summaryTable' && (() => {
+                  const hidden = new Set(selected.hideRows ?? []);
+                  return (
+                    <>
+                      <p className="text-[11px] text-navy-500">The payment summary, worked out from each booking. A line with nothing to show (no advance, no deposit) is left off. Make the box as big as the space on your invoice.</p>
+                      <label className="block text-[11px] text-navy-400">Before each amount
+                        <input className="input !py-1 text-xs mt-0.5" value={selected.text ?? 'Rs. '} placeholder="e.g. Rs. or LKR" onChange={(e) => patch(selected.id, { text: e.target.value }, false)} />
+                      </label>
+                      <div className="space-y-2">
+                        {SUMMARY_ROWS.map((r) => {
+                          const fill = selected.rowFills?.[r.key] ?? r.fill;
+                          const on = !hidden.has(r.key);
+                          return (
+                            <div key={r.key} className={`rounded-lg border border-navy-100 p-2 space-y-1.5 ${on ? '' : 'opacity-60'}`}>
+                              <div className="flex items-center gap-2">
+                                <input type="checkbox" aria-label={`Show ${r.label}`} checked={on}
+                                       onChange={(e) => patch(selected.id, { hideRows: e.target.checked ? [...hidden].filter((k) => k !== r.key) : [...hidden, r.key] })} />
+                                <input className="input !py-1 !px-2 text-xs flex-1" aria-label={`${r.label} wording`} value={selected.rowLabels?.[r.key] ?? r.label}
+                                       onChange={(e) => patch(selected.id, { rowLabels: { ...selected.rowLabels, [r.key]: e.target.value } }, false)} />
+                              </div>
+                              <div className="flex items-center gap-2 pl-6">
+                                <input className="h-6 w-9 rounded border border-navy-100" type="color" aria-label={`${r.label} fill`} value={fill || '#d9d9d9'}
+                                       onChange={(e) => patch(selected.id, { rowFills: { ...selected.rowFills, [r.key]: e.target.value } }, false)} />
+                                <label className="flex items-center gap-1 text-[11px] text-navy-600"><input type="checkbox" checked={!fill}
+                                       onChange={(e) => patch(selected.id, { rowFills: { ...selected.rowFills, [r.key]: e.target.checked ? '' : (r.fill || '#d9d9d9') } })} /> No fill</label>
+                                <span className="text-[10px] text-navy-400 truncate" title={r.hint}>{r.hint}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {styleControls([selected])}
+                    </>
+                  );
+                })()}
+
                 {selected.kind === 'box' && (
                   <div className="flex flex-wrap items-end gap-3">
                     <label className="text-[11px] text-navy-400">Fill
@@ -634,7 +854,20 @@ export default function AgreementDesign() {
                       <input className="block mt-0.5 h-7 w-10 rounded border border-navy-100" type="color" value={selected.border || '#111111'} onChange={(e) => patch(selected.id, { border: e.target.value }, false)} />
                     </label>
                     <label className="flex items-center gap-1.5 text-xs text-navy-600 pb-1"><input type="checkbox" checked={!selected.border} onChange={(e) => patch(selected.id, { border: e.target.checked ? '' : '#111111' })} /> No border</label>
-                    <p className="text-[11px] text-navy-400 w-full">A white box hides the dotted line or text under it.</p>
+                    {selected.border && (
+                      <label className="text-[11px] text-navy-400 w-20">Border (mm)
+                        <input className="input !py-1 !px-2 text-xs mt-0.5" type="number" min={0.1} max={10} step={0.1} value={selected.borderW ?? 0.3}
+                               onChange={(e) => +e.target.value > 0 && patch(selected.id, { borderW: +e.target.value }, false)} />
+                      </label>
+                    )}
+                    <label className="flex items-center gap-1.5 text-xs text-navy-600 pb-1 w-full"><input type="checkbox" checked={!!selected.ellipse} onChange={(e) => patch(selected.id, { ellipse: e.target.checked })} /> Circle / oval</label>
+                    {!selected.ellipse && (
+                      <label className="text-[11px] text-navy-400 w-24">Round corners (mm)
+                        <input className="input !py-1 !px-2 text-xs mt-0.5" type="number" min={0} max={100} step={0.5} value={selected.radius ?? 0}
+                               onChange={(e) => patch(selected.id, { radius: Math.max(0, +e.target.value || 0) }, false)} />
+                      </label>
+                    )}
+                    <p className="text-[11px] text-navy-400 w-full">A coloured shape behind text, a band, a badge… A white box hides the dotted line or text under it.</p>
                   </div>
                 )}
 
@@ -681,13 +914,31 @@ export default function AgreementDesign() {
                   <button type="button" className={btn} onClick={() => imgIn.current?.click()}><ImageIcon size={13} /> Change picture</button>
                 )}
 
+                {selected.kind === 'image' && (
+                  <label className="block text-[11px] text-navy-400 w-28">Round corners (mm)
+                    <input className="input !py-1 !px-2 text-xs mt-0.5" type="number" min={0} max={100} step={0.5} value={selected.radius ?? 0}
+                           onChange={(e) => patch(selected.id, { radius: Math.max(0, +e.target.value || 0) }, false)} />
+                  </label>
+                )}
+
+                {!GROWS(selected.kind) && (
+                  <label className="block text-[11px] text-navy-400">Shows on
+                    <select className="input !py-1 !px-2 text-xs mt-0.5" value={selected.zone ?? 'page'}
+                            onChange={(e) => { const z = e.target.value; patch(selected.id, z === 'page' ? { zone: undefined, page: pageIdx } : { zone: z as 'header' | 'footer' }); }}>
+                      <option value="page">This page only (page {pageIdx + 1})</option>
+                      <option value="header">Every page — in the header</option>
+                      <option value="footer">Every page — in the footer</option>
+                    </select>
+                  </label>
+                )}
+
                 <div className="grid grid-cols-4 gap-1.5">
                   {num('Left mm', 'x')}{num('Top mm', 'y')}{num('Width', 'w')}{num('Height', 'h', selected.kind === 'line' ? 0.1 : 0.5)}
                 </div>
 
                 <div className="flex flex-wrap gap-1.5">
                   <button type="button" className={btn} onClick={() => duplicate(selected)}><Copy size={12} /> Duplicate</button>
-                  {tpl.pages.length > 1 && <button type="button" className={btn} onClick={() => toEveryPage(selected)}><Files size={12} /> Put on every page</button>}
+                  {tpl.pages.length > 1 && !selected.zone && <button type="button" className={btn} onClick={() => toEveryPage(selected)}><Files size={12} /> Put on every page</button>}
                   <button type="button" className={`${btn} !text-red-600`} onClick={() => remove(selected.id)}><Trash2 size={12} /> Delete</button>
                 </div>
               </div>
@@ -695,14 +946,35 @@ export default function AgreementDesign() {
               <div className="rounded-2xl bg-white border border-navy-100 p-3 text-xs text-navy-500 space-y-1.5">
                 <p className="font-semibold text-navy-700">How it works</p>
                 <p>1. Pick <b>+ Add a booking field</b> and drag it onto the dotted line.</p>
-                <p>2. Use a <b>Tick box</b> over ☐ Daily / ☐ Monthly.</p>
+                {doc === 'invoice'
+                  ? <p>2. Add the <b>Rental days table</b> and the <b>Charges &amp; deductions table</b> where your tables go, and the totals (group “Invoice”) in the payment summary.</p>
+                  : <p>2. Use a <b>Tick box</b> over ☐ Daily / ☐ Monthly.</p>}
                 <p>To change several at once — size, font, spacing — <b>Shift+click</b> them, or <b>draw a box</b> around them on an empty part of the page (Ctrl+A picks the whole page).</p>
                 <p>3. Choose a booking under <b>Preview with</b> to check it fits, then <b>Save</b>.</p>
-                <p>Print agreement on a booking then prints these pages filled in.</p>
+                <p>{copy.print} on a booking then prints these pages filled in.</p>
               </div>
             )}
 
-            <details className="rounded-2xl bg-white border border-navy-100 p-3 group">
+            <div className="rounded-2xl bg-white border border-navy-100 p-3 space-y-2.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-navy-400">Header &amp; footer · every page</p>
+              <p className="text-[11px] text-navy-500">Choose <b>Header</b> or <b>Footer</b> under <b>Add to</b> at the top, then add text, boxes, circles, lines,
+                pictures or booking fields — they print on every page. Anything already placed can be moved in or out with <b>Shows on</b> when it's picked.</p>
+              {(['header', 'footer'] as const).map((z) => {
+                const n = tpl.elements.filter((e) => e.zone === z).length;
+                const Icon = z === 'header' ? PanelTop : PanelBottom;
+                return (
+                  <div key={z} className="flex flex-wrap items-center gap-1.5">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-navy-700 w-full"><Icon size={13} /> {z === 'header' ? 'Header' : 'Footer'} · {n ? `${n} thing${n === 1 ? '' : 's'}` : 'empty'}</span>
+                    <button type="button" className={btn} onClick={() => { setAddTo(z); setSels(tpl.elements.filter((e) => e.zone === z).map((e) => e.id)); }} disabled={!n}>Pick all</button>
+                    {doc === 'invoice' && <button type="button" className={btn} onClick={() => void addOurBand(z)} disabled={!!busy}><ImageIcon size={12} /> Ceylon {z} picture</button>}
+                  </div>
+                );
+              })}
+              {doc === 'invoice' && <p className="text-[11px] text-navy-500">The tables grow with each booking: what's below them moves down, and a long table carries on over a new page (with the header and footer) — nothing overlaps.
+                Keep the page's things between the dashed lines.</p>}
+            </div>
+
+            {doc === 'agreement' && <details className="rounded-2xl bg-white border border-navy-100 p-3 group">
               <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wider text-navy-400">Company terms · {TERM_FIELDS.length}</summary>
               <p className="mt-1.5 text-[11px] text-navy-500">Your standard terms — printed the same on every agreement. Add them with <b>+ Add a booking field</b> (group “Company terms”).
                 You can put booking fields inside, e.g. <span className="font-mono">{'{{pickupDateTime}}'}</span>.</p>
@@ -714,7 +986,7 @@ export default function AgreementDesign() {
                   </label>
                 ))}
               </div>
-            </details>
+            </details>}
 
             <div className="rounded-2xl bg-white border border-navy-100 p-3">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-navy-400 mb-1.5">On page {pageIdx + 1} · {onPage.length}</p>
@@ -726,7 +998,7 @@ export default function AgreementDesign() {
                                 ? setSels((cur) => (cur.includes(el.id) ? cur.filter((x) => x !== el.id) : [...cur, el.id]))
                                 : setSel(el.id))}
                               className={`w-full text-left rounded-lg border px-2 py-1 text-xs truncate ${selSet.has(el.id) ? 'border-sky-500 bg-sky-50 text-navy-900' : 'border-navy-100 text-navy-600 hover:bg-navy-50'}`}>
-                        {i + 1}. {elementName(el)}
+                        {i + 1}. {el.zone ? <span className="text-amber-600 font-semibold">{el.zone === 'header' ? 'Header' : 'Footer'} · </span> : null}{elementName(el)}
                       </button>
                     </li>
                   ))}
@@ -739,5 +1011,98 @@ export default function AgreementDesign() {
         </div>
       )}
     </div>
+  );
+}
+
+/* ---------- Templates: designs kept under a name ----------
+ * Save as template — keeps the design (pages + fields + standard terms) under a name.
+ * Open — the whole saved design comes into the editor; Save then makes it the one Print agreement uses.
+ * Copy its fields — keeps this agreement's pages and puts the saved template's fields on them (a new PDF,
+ * the same fields — no placing them all again). */
+function TemplatesModal({ open, onClose, tpl, me, doc, onOpen, onCopyFields }: {
+  open: boolean; onClose: () => void; tpl: AgreementTemplate; me: string; doc: DocKind;
+  onOpen: (d: SavedDesign) => void; onCopyFields: (d: SavedDesign) => number;
+}) {
+  const { noun, Noun, print } = COPY[doc];
+  const [list, setList] = useState<SavedDesign[] | null>(null);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    setName(tpl.name ?? '');
+    setList(null);
+    loadDesignLibrary(doc).then(setList).catch((e) => { setList([]); toast.error('Could not load the templates', (e as Error)?.message); });
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const fieldCount = (t: AgreementTemplate) => t.elements.filter((e) => e.kind === 'text' && /\{\{/.test(e.text ?? '')).length;
+  const saveAs = async () => {
+    const nm = name.trim();
+    if (!nm) { toast.warning('Give the template a name'); return; }
+    const same = list?.find((d) => d.name.toLowerCase() === nm.toLowerCase());
+    if (same && !await askConfirm(`Replace the saved template “${same.name}” with this design?`)) return;
+    setBusy('save');
+    try { setList(await saveDesignAs(nm, tpl, me, doc)); toast.success(`Saved as “${nm}”`, 'Open it or copy its fields any time from Templates.'); }
+    catch (e) { toast.error('Could not save the template', (e as Error)?.message); }
+    finally { setBusy(''); }
+  };
+  const open1 = async (d: SavedDesign) => {
+    if (tpl.pages.length && !await askConfirm(`Open “${d.name}”? The design on screen is replaced (Undo brings it back). Press Save afterwards to print with it.`)) return;
+    onOpen(d); onClose();
+    toast.success(`“${d.name}” opened`, `Press Save to use it for ${print}.`);
+  };
+  const copy = async (d: SavedDesign) => {
+    if (!await askConfirm(`Put the fields of “${d.name}” on this ${noun}? The fields on screen are replaced (Undo brings them back); the pages stay.`)) return;
+    const left = onCopyFields(d); onClose();
+    toast.success(`Fields copied from “${d.name}”`, left ? `${left} item${left === 1 ? '' : 's'} on pages this ${noun} doesn't have were left out. Check the places, then Save.` : 'Check they sit on the lines, then Save.');
+  };
+  const del = async (d: SavedDesign) => {
+    if (!await askConfirm(`Delete the saved template “${d.name}”? The ${noun} in use isn't changed.`, { danger: true })) return;
+    setBusy(d.id);
+    try { setList(await deleteSavedDesign(d.id, doc)); } catch (e) { toast.error('Could not delete', (e as Error)?.message); } finally { setBusy(''); }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title={`${Noun} templates`} width="max-w-2xl" closeOnOutside>
+      <div className="space-y-4 text-sm">
+        <div className="rounded-xl border border-navy-100 bg-navy-50/50 p-3">
+          <p className="font-semibold text-navy-800">Save this design as a template</p>
+          <p className="text-xs text-navy-500 mb-2">Keeps the pages, every field and the standard terms under a name. Saving with the same name replaces it.</p>
+          <div className="flex gap-2">
+            <input className="input flex-1" aria-label="Template name" placeholder={doc === 'invoice' ? 'e.g. Invoice 2026' : 'e.g. Self drive agreement 2026'} value={name} onChange={(e) => setName(e.target.value)}
+                   onKeyDown={(e) => { if (e.key === 'Enter') void saveAs(); }} />
+            <button type="button" onClick={() => void saveAs()} disabled={!tpl.pages.length || busy === 'save'}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-navy-800 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"><Save size={13} /> {busy === 'save' ? 'Saving…' : 'Save as template'}</button>
+          </div>
+          {!tpl.pages.length && <p className="mt-1 text-[11px] text-navy-400">Upload the {noun} first.</p>}
+        </div>
+
+        <div>
+          <p className="font-semibold text-navy-800 mb-1">Saved templates</p>
+          {list === null ? <p className="text-navy-400">Loading…</p> : list.length === 0 ? <p className="text-navy-400">None yet. Save the design above to start.</p> : (
+            <ul className="divide-y divide-navy-50 rounded-xl border border-navy-100">
+              {[...list].sort((a, b) => (b.savedAt ?? '').localeCompare(a.savedAt ?? '')).map((d) => (
+                <li key={d.id} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {d.template.pages[0] && <img src={d.template.pages[0].src} alt="" className="w-10 h-14 object-cover rounded border border-navy-100 flex-shrink-0" />}
+                    <div className="min-w-0">
+                      <p className="font-semibold text-navy-800 truncate">{d.name}{tpl.name === d.name && <span className="ml-1.5 text-[10px] font-bold uppercase text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">on screen</span>}</p>
+                      <p className="text-[11px] text-navy-400">{d.template.pages.length} page{d.template.pages.length === 1 ? '' : 's'} · {fieldCount(d.template)} booking field{fieldCount(d.template) === 1 ? '' : 's'} · {d.template.elements.length} items
+                        {d.savedAt ? ` · saved ${new Date(d.savedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}{d.savedBy ? ` by ${d.savedBy}` : ''}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button type="button" className="rounded-lg border border-navy-200 px-2.5 py-1.5 text-xs font-semibold text-navy-700 hover:bg-navy-50" onClick={() => void open1(d)}>Open</button>
+                    {tpl.pages.length > 0 && <button type="button" className="rounded-lg border border-navy-200 px-2.5 py-1.5 text-xs font-semibold text-navy-700 hover:bg-navy-50" title={`Keep this ${noun}'s pages and put this template's fields on them`}
+                      onClick={() => void copy(d)}><Copy size={12} className="inline -mt-0.5 mr-1" />Copy its fields here</button>}
+                    <button type="button" title="Delete this template" disabled={busy === d.id} className="p-1.5 rounded-lg text-navy-400 hover:text-red-600 hover:bg-red-50" onClick={() => void del(d)}><Trash2 size={14} /></button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <p className="text-[11px] text-navy-400">A new {noun} PDF but the same fields: <b>Replace {noun}</b> (keeps the fields on the same pages), or upload it and use <b>Copy its fields here</b> from a saved template.</p>
+      </div>
+    </Modal>
   );
 }
