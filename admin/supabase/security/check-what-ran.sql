@@ -40,7 +40,8 @@ with checks(file, kind, sch, obj, col) as (values
   ('33_change_undo',           'tbl', 'public',  'change_log',                  null),
   ('34_agreement_editors',     'fn',  'private', 'staff_part',                  null),
   ('35_invoice_design',        'pol', 'public',  'staff_invoice_design_insert', null),
-  ('36_sms_templates',         'pol', 'public',  'staff_sms_templates_insert',  null)
+  ('36_sms_templates',         'pol', 'public',  'staff_sms_templates_insert',  null),
+  ('37_app_errors',            'tbl', 'public',  'app_errors',                  null)
 )
 select file,
   case when case kind
