@@ -808,9 +808,15 @@ describe('booking record', () => {
     expect(b.activity?.length).toBe(3)
   })
 
-  it('money recorded before the ledger shows as one earlier line', () => {
+  it('money taken with a new booking goes into the dated payment log', () => {
     const id = useStore.getState().addBooking(makeBookingInput({ paidAmount: 8000 }))
-    expect(ledgerOf(get(id))).toMatchObject([{ id: 'legacy', amount: 8000 }])
+    expect(ledgerOf(get(id))).toMatchObject([{ kind: 'Payment', amount: 8000, note: 'With the booking' }])
+  })
+
+  it('money recorded before the ledger (older bookings) shows as one earlier line', () => {
+    const id = useStore.getState().addBooking(makeBookingInput({ paidAmount: 8000 }))
+    const old = { ...get(id), payments: [] }
+    expect(ledgerOf(old)).toMatchObject([{ id: 'legacy', amount: 8000 }])
   })
 
   it('a cash deposit is collected and settled with a kept amount', () => {

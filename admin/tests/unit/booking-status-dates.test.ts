@@ -22,10 +22,10 @@ describe('statusDateProblem', () => {
     expect(statusDateProblem('Confirmed', future, now)).toBeNull()
   })
 
-  it('blocks Confirmed and Ongoing for a rental that already ended', () => {
+  it('blocks Confirmed for a rental that already ended; Ongoing stays allowed (overdue — the customer still has the car)', () => {
     const past = { startDate: '2026-10-01', endDate: '2026-10-05' }
     expect(statusDateProblem('Confirmed', past, now)).toMatch(/use Completed/)
-    expect(statusDateProblem('Ongoing', past, now)).toMatch(/can't still be Ongoing/)
+    expect(statusDateProblem('Ongoing', past, now)).toBeNull()
     expect(statusDateProblem('Completed', past, now)).toBeNull()
   })
 

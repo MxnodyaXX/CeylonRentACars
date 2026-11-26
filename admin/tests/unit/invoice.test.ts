@@ -60,7 +60,7 @@ describe('price lines after a return with deductions', () => {
     const p = priceBreakdown(returned(36100 - 38500 - 15000), vehicle)
     expect(p.unlisted).toBe(0)
     expect(p.lines.map((l) => [l.group, l.label, l.detail ?? ''])).toEqual([
-      ['rent', '22 days × Rs 5,000', ''],
+      ['rent', '22 days × Rs 5,000', "the car's standard daily rate"],
       ['charge', 'Extra km', '722 km × Rs 50 · 2,922 km driven in CBU-0745 + CBU-0649'],
       ['deduction', 'Tyres', 'Front Two Tyres'],
       ['deduction', 'Discount on Free 300km', ''],
