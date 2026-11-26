@@ -14,7 +14,26 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY  = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ADMIN_PHONE  = Deno.env.get("ADMIN_PHONE") ?? "";
 const CRON_SECRET  = Deno.env.get("CRON_SECRET") ?? "";
-const BRAND = "EMRAC Rent A Car";
+const BRAND = "Ceylon Rent a Cars - CRAC";
+// The same wording as the admin app (src/lib/smsTemplates.ts); a change made on Settings → SMS templates
+// is saved in app_settings 'sms_templates' and used here instead.
+const DEFAULTS: Record<string, string> = {
+  pickupReminder: `Dear {name},\nYour vehicle is ready for pickup.\n\nVehicle: {vehicle}\nDate: {start}[\nPlace: {place}]\n\nWe look forward to serving you.\n${BRAND}`,
+  returnReminder: `Dear {name},\nA friendly reminder to return your vehicle on time.\n\nVehicle: {vehicle}\nReturn date: {end}\n\nThank you,\n${BRAND}`,
+  overdueReturn: `Dear {name},\nYour vehicle is overdue. Late charges may apply.\n\nVehicle: {vehicle}\nWas due: {end}\n\nPlease return it or contact us today.\n${BRAND}`,
+  adminOverdueReturn: `CRAC ALERT: Overdue return\n\nVehicle: {vehicle}\nCustomer: {customer}\nWas due: {end}\n\nAction required.`,
+  adminDailySummary: `CRAC daily summary - {date}\n\nPickups: {pickups}\nReturns due: {returns}\nBooked today: {booked}`,
+};
+/** same rules as fillTemplate in the app: {value} filled in, a [part] dropped when a value in it is empty */
+function fill(text: string, vals: Record<string, string | number | null | undefined>): string {
+  const val = (k: string) => (vals[k] == null ? "" : String(vals[k]));
+  const put = (s: string) => s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vals ? val(k) : m));
+  return text
+    .replace(/\[([^[\]]*\{\w+\}[^[\]]*)\]/g, (_m, inner: string) => ([...inner.matchAll(/\{(\w+)\}/g)].some(([, k]) => !val(k).trim()) ? "" : put(inner)))
+    .replace(/\{(\w+)\}/g, (m, k: string) => (k in vals ? val(k) : m))
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
 const rs = (n: number) => `Rs ${Number(n || 0).toLocaleString()}`;
 
 const admin = createClient(SUPABASE_URL, SERVICE_KEY);
@@ -45,11 +64,14 @@ serve(async (req) => {
   const today = slDate(0);
   const tomorrow = slDate(1);
 
-  const [{ data: bookings }, { data: vehicles }, { data: optedOut }] = await Promise.all([
+  const [{ data: bookings }, { data: vehicles }, { data: optedOut }, { data: tpl }] = await Promise.all([
     admin.from("bookings").select("*"),
     admin.from("vehicles").select("id,brand,model,vehicle_number"),
     admin.from("customers").select("phone").eq("sms_opt_in", false),
+    admin.from("app_settings").select("value").eq("key", "sms_templates").maybeSingle(),
   ]);
+  const custom = ((tpl?.value as { texts?: Record<string, string> } | null)?.texts ?? {}) as Record<string, string>;
+  const text = (key: string, vals: Record<string, string | number | null | undefined>) => fill(custom[key]?.trim() || DEFAULTS[key], vals);
 
   const vLabel = (id: string) => {
     const v = (vehicles ?? []).find((x: Record<string, string>) => x.id === id);
@@ -67,21 +89,21 @@ serve(async (req) => {
     if (b.status === "Confirmed" && b.start_date === tomorrow) {
       pickups++;
       await sendOne(b.customer_phone,
-        `Dear ${b.customer_name}, a reminder from ${BRAND}: your vehicle ${veh} is ready for pickup on ${b.start_date}. We look forward to serving you.`,
+        text("pickupReminder", { name: b.customer_name, vehicle: veh, start: b.start_date, place: b.pickup_location }),
         "pickupReminder", "customer", b.id);
     } else if (b.status === "Ongoing" && b.end_date === tomorrow) {
       returns++;
       await sendOne(b.customer_phone,
-        `Dear ${b.customer_name}, a friendly reminder from ${BRAND}: your hired vehicle ${veh} is due for return on ${b.end_date}. Please return it on time to avoid extra charges. Thank you.`,
+        text("returnReminder", { name: b.customer_name, vehicle: veh, end: b.end_date }),
         "returnReminder", "customer", b.id);
     } else if (b.status === "Ongoing" && b.end_date < today) {
       overdue++;
       await sendOne(b.customer_phone,
-        `Dear ${b.customer_name}, our records show ${veh} was due back on ${b.end_date} and is now overdue. Late charges may apply. Please return it or contact us immediately. - ${BRAND}.`,
+        text("overdueReturn", { name: b.customer_name, vehicle: veh, end: b.end_date }),
         "overdueReturn", "customer", b.id);
       if (ADMIN_PHONE) {
         await sendOne(ADMIN_PHONE,
-          `EMRAC ALERT: ${veh} (customer ${b.customer_name}) was due ${b.end_date} and is overdue. Action required.`,
+          text("adminOverdueReturn", { vehicle: veh, customer: b.customer_name, end: b.end_date }),
           "adminOverdueReturn", "admin", b.id);
       }
     }
@@ -95,7 +117,7 @@ serve(async (req) => {
       .filter((b: Record<string, string>) => b.start_date === today && b.status !== "Cancelled")
       .reduce((s: number, b: Record<string, number>) => s + Number(b.total_amount || 0), 0);
     await sendOne(ADMIN_PHONE,
-      `EMRAC daily summary (${today}): ${pickupsToday} pickup(s), ${returnsToday} return(s) due, ${rs(revenueToday)} booked.`,
+      text("adminDailySummary", { date: today, pickups: pickupsToday, returns: returnsToday, booked: rs(revenueToday) }),
       "adminDailySummary", "admin");
   }
 

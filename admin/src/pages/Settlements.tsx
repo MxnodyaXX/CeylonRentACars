@@ -9,7 +9,7 @@ import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToast';
 import { rs } from '../lib/bookingRecord';
-import { sendSms } from '../lib/sms';
+import { sendSms, smsTemplates } from '../lib/sms';
 import { printSettlement } from '../lib/printSettlement';
 import { useCompanyFinance } from '../lib/companyFinance';
 import {
@@ -99,7 +99,7 @@ function PayForm({ s, owner, onDone }: { s: OwnerSettlement; owner?: Owner; onDo
       if (account) await fin.setPayoutAccount(s.id, account).catch(() => undefined);
       toast.success('Payout recorded', `${owner?.name ?? 'Owner'} — ${rs(s.net)}`);
       if (owner?.phone && s.net > 0) {
-        sendSms(owner.phone, `Ceylon Rent A Cars: your ${periodLabel(s.period)} payout of ${rs(s.net)} was sent (${method}${ref.trim() ? `, ref ${ref.trim()}` : ''}). The statement is in your login — please tap "Confirm received".`,
+        sendSms(owner.phone, smsTemplates.ownerPayout(owner.name, periodLabel(s.period), s.net, `${method}${ref.trim() ? `, ref ${ref.trim()}` : ''}`),
           { category: 'ownerPayout', role: 'owner', relatedId: owner.id, optIn: owner.smsOptIn, transactional: true });
       }
       onDone();

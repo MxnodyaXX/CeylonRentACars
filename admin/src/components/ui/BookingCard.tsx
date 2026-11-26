@@ -6,7 +6,7 @@ import {
 import VehicleImage from './VehicleImage';
 import { vehicleBodyColor } from './CarSVG';
 import { bookingStartMs, bookingEndMs } from '../../lib/availability';
-import { bookingBill, bookingDue, bookingPaid } from '../../lib/credit';
+import { bookingBill, bookingDue, bookingOverpaid, bookingPaid } from '../../lib/credit';
 import { useOwnerMoney } from '../../lib/ownerMoney';
 import { HIDDEN_CONTACT, useCustomerPrivacy } from '../../lib/ownerPrivacy';
 import { durationLabel } from '../../lib/rentalPeriod';
@@ -136,7 +136,7 @@ function Money({ b, align = 'left' }: { b: Booking; align?: 'left' | 'right' }) 
 }
 
 function MoneyFigures({ b, align = 'left' }: { b: Booking; align?: 'left' | 'right' }) {
-  const bill = bookingBill(b), paid = bookingPaid(b), due = bookingDue(b);
+  const bill = bookingBill(b), paid = bookingPaid(b), due = bookingDue(b), back = bookingOverpaid(b);
   const pct = bill > 0 ? Math.min(100, (paid / bill) * 100) : 100;
   const cancelled = b.status === 'Cancelled';
   return (
@@ -147,8 +147,8 @@ function MoneyFigures({ b, align = 'left' }: { b: Booking; align?: 'left' | 'rig
           <div className="h-1 rounded-full bg-navy-100 overflow-hidden my-1.5">
             <div className={`h-full rounded-full ${due > 0 ? 'bg-amber-400' : 'bg-emerald-500'}`} style={{ width: `${pct}%` }} />
           </div>
-          <p className={`text-[11px] font-semibold ${due > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
-            {due > 0 ? `${rs(due)} due${paid > 0 ? ` · ${rs(paid)} paid` : ''}` : 'Paid in full'}
+          <p className={`text-[11px] font-semibold ${due > 0 ? 'text-red-600' : back > 0 ? 'text-violet-700' : 'text-emerald-600'}`} title={back > 0 ? 'The customer paid more than the bill — give it back (record a Refund in Payments)' : undefined}>
+            {due > 0 ? `${rs(due)} due${paid > 0 ? ` · ${rs(paid)} paid` : ''}` : back > 0 ? `${rs(back)} to refund` : 'Paid in full'}
           </p>
         </>
       )}
@@ -288,7 +288,7 @@ function RemoveButton({ onRemove }: { onRemove: () => void }) {
 export function BookingCard({ booking: b, vehicle, owner, onOpen, onStart, onComplete, onCancel, onRemove }: CardProps) {
   const t = bookingTiming(b);
   const tone = TONE[t.tone];
-  const due = bookingDue(b);
+  const due = bookingDue(b), back = bookingOverpaid(b);
   const cancelled = b.status === 'Cancelled';
   const hideMoney = useOwnerMoney().hides(b);
   const cp = useCustomerPrivacy();
@@ -327,8 +327,8 @@ export function BookingCard({ booking: b, vehicle, owner, onOpen, onStart, onCom
           {hideMoney ? <FixedNote b={b} /> : <>
           <span className={`text-base font-bold ${cancelled ? 'text-navy-300 line-through' : 'text-navy-900'}`}>{rs(bookingBill(b))}</span>
           {!cancelled && (
-            <span className={`ml-1.5 text-[11px] font-semibold ${due > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
-              {due > 0 ? `${rs(due)} due` : 'Paid'}
+            <span className={`ml-1.5 text-[11px] font-semibold ${due > 0 ? 'text-red-600' : back > 0 ? 'text-violet-700' : 'text-emerald-600'}`}>
+              {due > 0 ? `${rs(due)} due` : back > 0 ? `${rs(back)} to refund` : 'Paid'}
             </span>
           )}
           </>}

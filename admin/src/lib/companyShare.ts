@@ -16,7 +16,8 @@ import { fixedTermsOn, termsSummary } from './ownerTerms';
  *
  * It is worked out on the FINAL bill: rent + extra km + every other charge − discount (shareBaseOf).
  * Deductions are not in the base — a part the customer paid for the owner's car already comes off the
- * owner's payout, and one the company carries comes out of the company's share. The commission and the
+ * owner's payout, and one the company carries comes out of the company's share. Nor is a driver fee
+ * (a company driver took the car to the customer): that money is passed on to the driver. The commission and the
  * owner's share are worked out again whenever a charge is added or removed (and at "Complete rental").
  * Bookings without a method (made before this) keep a company share of 0, as they were.
  */
@@ -37,14 +38,15 @@ type BaseFields = Pick<Booking, 'totalAmount' | 'charges' | 'extraCharges' | 'di
 /** The final bill's income the commission is taken from: rent + charges (extra km, late days, fines…) − discount */
 export function shareBaseOf(b: BaseFields) {
   const charged = (b.charges ?? []).filter((c) => c.status === 'Charged');
-  const plus = charged.filter((c) => c.amount > 0).reduce((s, c) => s + c.amount, 0);
+  // a driver fee goes to the driver, not shared with the owner
+  const plus = charged.filter((c) => c.amount > 0 && c.kind !== 'Driver').reduce((s, c) => s + c.amount, 0);
   // an amount typed in Edit booking that matches no listed charge
   const unlisted = (b.extraCharges ?? 0) - charged.reduce((s, c) => s + c.amount, 0);
   return Math.max(0, (b.totalAmount ?? 0) + plus + Math.max(0, unlisted) - (b.discount ?? 0));
 }
 /** The parts of that base, for showing how it was worked out */
 export function shareBaseParts(b: BaseFields) {
-  const charged = (b.charges ?? []).filter((c) => c.status === 'Charged' && c.amount > 0);
+  const charged = (b.charges ?? []).filter((c) => c.status === 'Charged' && c.amount > 0 && c.kind !== 'Driver');
   const unlisted = (b.extraCharges ?? 0) - (b.charges ?? []).filter((c) => c.status === 'Charged').reduce((s, c) => s + c.amount, 0);
   return { rent: b.totalAmount ?? 0, charges: charged.reduce((s, c) => s + c.amount, 0) + Math.max(0, unlisted), discount: b.discount ?? 0 };
 }

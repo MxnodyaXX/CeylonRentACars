@@ -11,6 +11,7 @@ import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToast';
 import { bookingNo, depositHeld } from '../lib/bookingRecord';
+import { bookingOverpaid } from '../lib/credit';
 import { completedOn, payoutDate, dueMonth, periodLabel, STATUS_INFO, useSettlements, linesFor, totalsOf } from '../lib/settlements';
 import { EXPENSE_CATEGORIES, PAY_METHODS, useCompanyFinance } from '../lib/companyFinance';
 import {
@@ -94,7 +95,7 @@ export default function CompanyAccounts() {
   const fp = useMemo(() => (compare ? periodFigures(books, ledger, prev.start, prev.end, admin) : undefined), [books, ledger, prev.start, prev.end, compare, admin]);
   const bal = useMemo(() => balances(books, ledger), [books, ledger]);
   const held = useMemo(() => heldForOthers(books), [books]);
-  const own = bal.total - held.owed - held.running - held.deposits - held.unpaidExpenses;
+  const own = bal.total - held.owed - held.running - held.deposits - held.overpaid - held.unpaidExpenses;
   const periodText = `${fmtDay(start)} – ${fmtDay(end)}`;
 
   const tabs: [Tab, string][] = [['overview', 'Overview'], ['ledger', 'Ledger'], ['expenses', `Company expenses${fin.expenses.some((e) => e.status === 'pending') ? ` · ${fin.expenses.filter((e) => e.status === 'pending').length} to approve` : ''}`], ['accounts', 'Accounts'], ['months', 'Month close']];
@@ -158,6 +159,7 @@ function Overview({ books, ledger, f, fp, bal, held, own, start, end, periodText
     return { o, s, net: s ? s.net : totalsOf(linesFor(o.id, due, data, books.from)).net };
   }).filter((r) => r.s || r.net);
   const depositsToReturn = books.bookings.filter((b) => b.status === 'Completed' && depositHeld(b) > 0);
+  const toRefund = books.bookings.filter((b) => bookingOverpaid(b) > 0).sort((a, b) => bookingOverpaid(b) - bookingOverpaid(a));
   const [ex, setEx] = useState<FigureKey | null>(null);
   // the bank-style statement: every movement with money in / out and the running balance
   const [statement, setStatement] = useState(false);
@@ -169,7 +171,7 @@ function Overview({ books, ledger, f, fp, bal, held, own, start, end, periodText
     w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Company accounts ${periodText}</title><style>body{font-family:Segoe UI,Arial,sans-serif;color:#111;font-size:13px;margin:24px}h1{margin:0 0 4px}h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#71717A;margin:20px 0 6px}table{border-collapse:collapse;width:420px}td{padding:5px 4px;border-bottom:1px solid #eee}.n{text-align:right}.b td{font-weight:700;border-top:2px solid #111}</style></head><body>
       <div style="color:#E11D2A;font-weight:800;font-size:12px">CEYLON RENT A CARS</div><h1>Company accounts</h1><div>${periodText} · printed ${new Date().toLocaleString('en-GB')}</div>
       <h2>Profit for the period</h2><table>${line('Company commission', f.commission)}${line('Other rental income', f.otherIncome)}${line('Deposit amounts kept', f.depositKept)}${line('Costs carried on rentals', -f.carried)}${line('Rental profit', f.rentalProfit, true)}${line('Company running costs', -f.running)}${admin ? line('Private costs (salaries…)', -f.runningPrivate) : ''}${line('Bad debt written off', -f.badDebt)}${line('Company profit', f.profit, true)}</table>
-      <h2>Cash today</h2><table>${line('Money in accounts', bal.total)}${line('Owed to owners — completed trips', -held.owed)}${line("Owners' share on trips running", -held.running)}${line('Customer deposits held', -held.deposits)}${line('Approved expenses not paid', -held.unpaidExpenses)}${line("Company's own money", own, true)}</table>
+      <h2>Cash today</h2><table>${line('Money in accounts', bal.total)}${line('Owed to owners — completed trips', -held.owed)}${line("Owners' share on trips running", -held.running)}${line('Customer deposits held', -held.deposits)}${held.overpaid ? line('Customer overpayments to refund', -held.overpaid) : ''}${line('Approved expenses not paid', -held.unpaidExpenses)}${line("Company's own money", own, true)}</table>
       <h2>Money to come in</h2><table>${line('Balances on finished trips', rec.total)}${line('On rent now (collect at return)', rec.onRentTotal)}</table>
       <h2>Collected in the period</h2><table>${line('From customers', f.collected)}${line('Deposits received', f.depositsIn)}${line('Deposits returned', -f.depositsOut)}</table></body></html>`);
     w.document.close(); setTimeout(() => w.print(), 300);
@@ -193,11 +195,12 @@ function Overview({ books, ledger, f, fp, bal, held, own, start, end, periodText
             <button type="button" onClick={printSummary} className="btn-secondary !py-1.5 text-xs inline-flex items-center gap-1.5"><Printer size={13} /> Print for the accountant</button>
           </div>
         </div>
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className={`grid grid-cols-2 gap-3 ${held.overpaid > 0 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'}`}>
           {[
             ['cash', 'Money in our accounts', bal.total, 'bg-navy-800 text-white', `${books.accounts.length} account${books.accounts.length === 1 ? '' : 's'}${bal.unassigned ? ` + ${rs(bal.unassigned)} not assigned` : ''}`],
             ['owed', 'Owed to owners', -(held.owed + held.running), 'bg-amber-50 text-amber-900', `${rs(held.owed)} completed · ${rs(held.running)} on trips running`],
             ['deposits', 'Customer deposits held', -held.deposits, 'bg-amber-50 text-amber-900', 'to be returned — not ours'],
+            ...(held.overpaid > 0 ? [['overpaid', 'Overpayments to refund', -held.overpaid, 'bg-violet-50 text-violet-900', 'customers paid more than the bill — not ours']] : []),
             ['unpaid', 'Approved expenses not paid', -held.unpaidExpenses, 'bg-amber-50 text-amber-900', 'company bills to pay'],
             ['own', "Company's own money", own, own >= 0 ? 'bg-emerald-50 text-emerald-900' : 'bg-red-50 text-red-800', 'what is really the company\'s'],
           ].map(([key, k, v, cls, sub]) => (
@@ -259,7 +262,7 @@ function Overview({ books, ledger, f, fp, bal, held, own, start, end, periodText
 
           {/* 5 · money to go out */}
           <section className="card">
-            <div className="flex items-center justify-between"><p className="section-title flex items-center gap-1.5"><ArrowUpRight size={15} className="text-red-600" /> Money to go out</p><span className="text-sm font-bold text-navy-900">{rs(held.owed + depositsToReturn.reduce((s, b) => s + depositHeld(b), 0) + held.unpaidExpenses)}</span></div>
+            <div className="flex items-center justify-between"><p className="section-title flex items-center gap-1.5"><ArrowUpRight size={15} className="text-red-600" /> Money to go out</p><span className="text-sm font-bold text-navy-900">{rs(held.owed + depositsToReturn.reduce((s, b) => s + depositHeld(b), 0) + held.overpaid + held.unpaidExpenses)}</span></div>
             <p className="text-xs text-navy-500 mt-2 mb-1">Owner payouts for {periodLabel(due)} · due {payoutDue.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}</p>
             <div className="divide-y divide-navy-50 max-h-48 overflow-y-auto">
               {ownerRows.map(({ o, s, net }) => (
@@ -275,6 +278,12 @@ function Overview({ books, ledger, f, fp, bal, held, own, start, end, periodText
               <p className="text-xs text-navy-500 mt-3 mb-1">Deposits to return on finished trips ({depositsToReturn.length})</p>
               {depositsToReturn.slice(0, 10).map((b) => (
                 <Link key={b.id} to={`/bookings/${b.id}`} className="flex justify-between py-1 text-xs hover:bg-navy-50/60 rounded px-1"><span>{b.customerName} · {bookingNo(b)}</span><b>{rs(depositHeld(b))}</b></Link>
+              ))}
+            </>)}
+            {toRefund.length > 0 && (<>
+              <p className="text-xs text-navy-500 mt-3 mb-1">Overpayments to refund to customers ({toRefund.length})</p>
+              {toRefund.slice(0, 10).map((b) => (
+                <Link key={b.id} to={`/bookings/${b.id}`} className="flex justify-between py-1 text-xs hover:bg-navy-50/60 rounded px-1"><span>{b.customerName} · {bookingNo(b)}</span><b>{rs(bookingOverpaid(b))}</b></Link>
               ))}
             </>)}
             {held.unpaidExpenses > 0 && <p className="text-xs text-navy-500 mt-3">Approved company expenses not paid yet: <b>{rs(held.unpaidExpenses)}</b></p>}

@@ -18,7 +18,8 @@ export const ABILITIES: AbilityInfo[] = [
   { key: 'canSendAgreements',   group: 'Bookings', label: 'Send e-Agreements',        hint: 'Quotation versions, priority holds, send / revoke the booking e-Agreement' },
   { key: 'canEditAgreements',   group: 'Bookings', label: 'Edit agreements',          hint: 'The printed rental agreement design, and new e-Agreement wording drafts (approving the wording stays with the Managing Director)' },
   { key: 'canDesignInvoice',    group: 'Bookings', label: 'Edit invoice design',      hint: 'Settings → Invoice design: the invoice PDF, where each field and the two tables are printed, and its saved templates' },
-  { key: 'canRequestAdvance',   group: 'Money',    label: 'Request the advance',      hint: 'Ask the customer for the advance — only after they accepted the e-Agreement' },
+  { key: 'canSmsTemplates',     group: 'Bookings', label: 'SMS templates',            hint: 'Settings → SMS templates: the wording of the texts sent to customers, owners, referrers and the team' },
+  { key: 'canRequestAdvance',  group: 'Money',    label: 'Request the advance',      hint: 'Ask the customer for the advance — only after they accepted the e-Agreement' },
   { key: 'canVerifyPayments',   group: 'Money',    label: 'Verify payments (Finance)', hint: 'Check money really reached the account; match, reject or mark for refund' },
   { key: 'canViewHandovers',    group: 'Fleet',    label: 'Deliver & collect cars',   hint: 'Start and complete rentals: odometer, fuel, condition, photos' },
   { key: 'canChangeStatus',     group: 'Fleet',    label: 'Change vehicle status',    hint: 'Available, maintenance and other operational statuses' },
@@ -103,6 +104,10 @@ export const PARTS: Partial<Record<StaffAbility, PartInfo[]>> = {
   canEditAgreements: [
     { key: 'canAgreementDesign',  label: 'Printed agreement design', hint: 'Settings → Agreement design: the PDF, and where each booking field is printed' },
     { key: 'canAgreementWording', label: 'e-Agreement wording',      hint: 'e-Agreements → Wording: write a new version as a draft (the Managing Director approves it)' },
+  ],
+  canSmsTemplates: [
+    { key: 'canSmsTemplatesView', label: 'View SMS templates', hint: 'Read every text, see what it costs in units and preview it' },
+    { key: 'canSmsTemplatesEdit', label: 'Edit SMS templates', hint: 'Change the wording, or put a text back to the original' },
   ],
   canViewFinance: [
     { key: 'canFinanceCommissions', label: 'Commissions',      hint: 'Commissions page' },

@@ -17,10 +17,10 @@ import ChangePasswordForm from '../components/ui/ChangePasswordForm';
 import { passwordProblem } from '../lib/staffAuth';
 import { supabaseEnabled } from '../lib/supabase';
 import LocationInput from '../components/ui/LocationInput';
-import { sendSms } from '../lib/sms';
+import { sendSms, smsTemplates } from '../lib/sms';
 import type { Owner } from '../types';
 import { RECORDS_FROM, setShowingOlder, showingOlder } from '../lib/recordsFrom';
-import { Archive, FileSignature, ReceiptText } from 'lucide-react';
+import { Archive, FileSignature, MessageSquareText, ReceiptText } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 // ─── OTP helpers ────────────────────────────────────────────────────────────
@@ -96,7 +96,7 @@ function ProfileSetupModal({ owner, onClose, onCreated }: ProfileProps) {
   const handleSendPhoneOtp = async () => {
     setError('');
     const code = genOtp();
-    const sent = await sendSms(phone, `Your EMRAC verification code is: ${code}`, { category: 'profileOtp', transactional: true });
+    const sent = await sendSms(phone, smsTemplates.profileOtp(code), { category: 'profileOtp', transactional: true });
     setPhoneOtp({ sent: true, code, input: '', verified: false, fallbackCode: !sent ? code : undefined });
   };
 
@@ -421,6 +421,19 @@ export default function Settings() {
               <div>
                 <p className="font-semibold text-navy-800 text-sm">Invoice design</p>
                 <p className="text-xs text-navy-400 mt-1 leading-relaxed">Upload your invoice PDF, place the fields and the two tables — rental days, and charges &amp; deductions. Print invoice then fills it in for each booking.</p>
+              </div>
+            </Link>
+          )}
+
+          {(useAuthStore.getState().can('canSmsTemplatesView') || useAuthStore.getState().can('canSmsTemplatesEdit')) && (
+            <Link to="/sms-templates"
+              className="flex items-start gap-4 p-4 bg-white rounded-2xl shadow-card border border-gray-100 hover:border-navy-200 hover:shadow-md text-left transition-all">
+              <div className="w-11 h-11 rounded-xl bg-sky-600 flex items-center justify-center flex-shrink-0">
+                <MessageSquareText size={20} className="text-white" />
+              </div>
+              <div>
+                <p className="font-semibold text-navy-800 text-sm">SMS templates</p>
+                <p className="text-xs text-navy-400 mt-1 leading-relaxed">The wording of every text the system sends — customers, owners, referrers and the team — with what each one costs in SMS units.</p>
               </div>
             </Link>
           )}

@@ -24,7 +24,7 @@ import type { Booking, CustomerInfo } from '../../types';
 import { RentalType } from '../../lib/rentalPeriod';
 import { resolveReferralFee } from '../../lib/referral';
 import { creditResponsibilityOf } from '../../lib/credit';
-import { sendSms } from '../../lib/sms';
+import { sendSms, smsTemplates } from '../../lib/sms';
 import { sendBookingReceipt } from '../../lib/printReceipt';
 import ManualMileageFields, { emptyMileage, mileageOf } from './ManualMileageFields';
 import { newId } from '../../lib/bookingRecord';
@@ -219,7 +219,7 @@ export default function ManualBookingModal({ onClose }: Props) {
     const code = genOtp();
     const ok = await sendSms(
       vehicleOwner.phone,
-      `EMRAC: A credit of Rs ${due.toLocaleString()} for ${form.customerName || 'a customer'} is being recorded against your vehicle. Approve with code ${code}.`,
+      smsTemplates.ownerCreditApproval(form.customerName || 'a customer', due, code),
       { category: 'creditOtp', role: 'owner', transactional: true },
     );
     setOtp({ sent: true, code, input: '', verified: false, fallback: ok ? undefined : code });

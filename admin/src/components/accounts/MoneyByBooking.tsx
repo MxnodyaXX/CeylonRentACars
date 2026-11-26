@@ -14,13 +14,14 @@ import type { Booking } from '../../types';
 const rs = (n: number) => `Rs ${Math.abs(Math.round(n)).toLocaleString('en-LK')}`;
 const fmtDay = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
-type Kind = 'advance' | 'deposit' | 'part' | 'final' | 'full' | 'depositBill' | 'depositKept' | 'refund' | 'depositBack';
+type Kind = 'advance' | 'deposit' | 'part' | 'final' | 'full' | 'cancelKept' | 'depositBill' | 'depositKept' | 'refund' | 'depositBack';
 const KIND: Record<Kind, { label: string; tone: string; icon: typeof Wallet }> = {
   advance:     { label: 'Advance',                 tone: 'bg-violet-50 text-violet-700',   icon: Wallet },
   deposit:     { label: 'Deposit',                 tone: 'bg-sky-50 text-sky-700',         icon: ShieldCheck },
   part:        { label: 'Part payment',            tone: 'bg-emerald-50 text-emerald-700', icon: Wallet },
   final:       { label: 'Final payment',           tone: 'bg-emerald-100 text-emerald-800', icon: Wallet },
   full:        { label: 'Full payment',            tone: 'bg-emerald-100 text-emerald-800', icon: Wallet },
+  cancelKept:  { label: 'Paid, then cancelled',    tone: 'bg-amber-50 text-amber-700',     icon: Wallet },
   depositBill: { label: 'Deposit used for the bill', tone: 'bg-sky-50 text-sky-700',       icon: ShieldCheck },
   depositKept: { label: 'Deposit kept',            tone: 'bg-amber-50 text-amber-700',     icon: ShieldCheck },
   refund:      { label: 'Refund',                  tone: 'bg-rose-50 text-rose-700',       icon: Undo2 },
@@ -62,6 +63,8 @@ export default function MoneyByBooking({ entries, books, onOpen }: { entries: Le
         const last = plain[plain.length - 1];
         last.k = kinds.length === 1 ? 'full' : 'final';
       }
+      // a cancelled trip has no "part" of anything — the money was paid and the trip then called off (kept unless refunded)
+      if (b && b.status === 'Cancelled') plain.forEach((x) => { x.k = 'cancelKept'; });
       const net = sorted.reduce((s, e) => s + e.amount, 0);
       const last = sorted[sorted.length - 1]?.date ?? '';
       return { id, b, rows: kinds, net, last };
@@ -88,7 +91,7 @@ export default function MoneyByBooking({ entries, books, onOpen }: { entries: Le
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         {[
           ['Advances', sumOf('advance'), 'bg-violet-50 text-violet-800'],
-          ['Rent payments', sumOf('part', 'final', 'full', 'depositBill', 'depositKept'), 'bg-emerald-50 text-emerald-800'],
+          ['Rent payments', sumOf('part', 'final', 'full', 'cancelKept', 'depositBill', 'depositKept'), 'bg-emerald-50 text-emerald-800'],
           ['Deposits still with us', sumOf('deposit', 'depositBack'), 'bg-sky-50 text-sky-800'],
           ['Refunded', sumOf('refund'), 'bg-rose-50 text-rose-700'],
         ].map(([k, v, c]) => (
@@ -125,7 +128,9 @@ export default function MoneyByBooking({ entries, books, onOpen }: { entries: Le
                     {[...counts.entries()].map(([k, n]) => (
                       <span key={k} className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${KIND[k].tone}`}>{n > 1 ? `${n} × ` : ''}{KIND[k].label}</span>
                     ))}
-                    {g.b && <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${due > 0 ? 'bg-red-50 text-red-600' : 'bg-navy-50 text-navy-500'}`}>{due > 0 ? `${rs(due)} still due` : 'paid in full'}</span>}
+                    {g.b && (g.b.status === 'Cancelled'
+                      ? <span className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-navy-50 text-navy-500">cancelled{g.net > 0 ? ` · ${rs(g.net)} kept` : ''}</span>
+                      : <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${due > 0 ? 'bg-red-50 text-red-600' : 'bg-navy-50 text-navy-500'}`}>{due > 0 ? `${rs(due)} still due` : 'paid in full'}</span>)}
                   </span>
                 </span>
                 <span className="text-right flex-shrink-0">

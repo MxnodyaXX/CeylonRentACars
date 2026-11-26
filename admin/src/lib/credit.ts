@@ -14,6 +14,12 @@ export function bookingPaid(b: Booking): number {
   return b.paidAmount + (b.advanceAmount ?? 0);
 }
 
+/** Money the customer paid over the bill that we still hold — to give back (not on a cancelled booking: its
+ *  advance is settled by the cancellation). Refunds already given are taken off; the deposit is separate. */
+export function bookingOverpaid(b: Booking): number {
+  return b.status === 'Cancelled' ? 0 : Math.max(0, bookingPaid(b) - bookingBill(b));
+}
+
 /** Remaining balance on a booking (never negative). */
 export function bookingDue(b: Booking): number {
   return Math.max(0, bookingBill(b) - bookingPaid(b));

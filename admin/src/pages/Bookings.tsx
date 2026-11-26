@@ -34,7 +34,7 @@ import { CustomerIdFields, MissingDetailsPanel } from '../components/ui/NewBooki
 import BookingDetailsModal from '../components/ui/BookingDetailsModal';
 import HandoverModal from '../components/ui/HandoverModal';
 import { BookingCard, BookingRow, MissingChip } from '../components/ui/BookingCard';
-import { bookingBill, bookingDue } from '../lib/credit';
+import { bookingBill, bookingDue, bookingOverpaid } from '../lib/credit';
 import VehicleImage from '../components/ui/VehicleImage';
 import { vehicleBodyColor } from '../components/ui/CarSVG';
 import RentalPeriodFields, { PeriodValue } from '../components/ui/RentalPeriodFields';
@@ -188,6 +188,7 @@ export default function Bookings() {
   const location = useLocation();
 
   const [tab,               setTab]               = useState<BookingStatus | 'All'>('All');
+  const [refundOnly, setRefundOnly] = useState(false);   // only bookings where the customer paid more than the bill
   const [datePreset,        setDatePreset]        = useState<DatePreset>('all');
   // Extra filters + grouping (vehicle / month / year accordions)
   const [vehicleFilter, setVehicleFilter] = useState('');
@@ -346,7 +347,8 @@ export default function Bookings() {
   };
   const dateScopedBookings = visibleBookings.filter(inDateWindow).filter(matchesFilters);
   const bookingYears = [...new Set(visibleBookings.map((b) => b.startDate?.slice(0, 4)).filter(Boolean))].sort().reverse();
-  const filtered = dateScopedBookings.filter((b) => tab === 'All' || b.status === tab);
+  const toRefund = dateScopedBookings.filter((b) => !om.hides(b) && bookingOverpaid(b) > 0);
+  const filtered = dateScopedBookings.filter((b) => (tab === 'All' || b.status === tab) && (!refundOnly || toRefund.includes(b)));
   const sorted   = [...filtered].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   // Vehicles available to book — owner sees only their own
@@ -644,6 +646,13 @@ export default function Bookings() {
               )}
             </button>
           ))}
+          {(toRefund.length > 0 || refundOnly) && (
+            <button type="button" onClick={() => setRefundOnly((x) => !x)} aria-pressed={refundOnly}
+                    title="Customers who paid more than the bill — give it back and record it as a Refund in the booking's Payments"
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors flex-shrink-0 ${refundOnly ? 'bg-violet-700 text-white' : 'bg-violet-50 text-violet-800 hover:bg-violet-100'}`}>
+              To refund <span className="ml-1 opacity-80">{toRefund.length} · Rs {toRefund.reduce((s, b) => s + bookingOverpaid(b), 0).toLocaleString()}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 py-1 -my-1 [&>*]:flex-shrink-0 md:mx-0 md:px-0 md:flex-wrap md:overflow-visible [&>button]:whitespace-nowrap">
@@ -957,6 +966,7 @@ export default function Bookings() {
                 <span className="text-xs font-bold text-navy-800">Rs {bookingBill(b).toLocaleString()}</span>
                 {due > 0
                   ? <span className="text-[10px] font-semibold text-red-500">Rs {due.toLocaleString()} due</span>
+                  : bookingOverpaid(b) > 0 ? <span className="text-[10px] font-semibold text-violet-700">Rs {bookingOverpaid(b).toLocaleString()} to refund</span>
                   : <span className="text-[10px] font-semibold text-emerald-600">Paid</span>}
               </div>)}
             </div>

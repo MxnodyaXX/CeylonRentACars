@@ -1,11 +1,12 @@
 import type { Booking, Commission, CompanyAccount, CompanyExpense, AccountTransfer, Expense, Owner, OwnerSettlement, Vehicle } from '../types';
 import { bookingNo, depositHeld, ledgerOf } from './bookingRecord';
-import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue, bookingPaid } from './credit';
+import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue, bookingOverpaid, bookingPaid } from './credit';
 import { channelOf } from './channels';
 import { completedOn, linesFor, totalsOf, periodOf } from './settlements';
 import { accountFor, type FinanceSettings } from './companyFinance';
 import { companyShareOf, fixedTermsOf, shareBaseOf } from './companyShare';
 import { legsOf, mainCommission } from './exchange';
+import { bookingDriverPay, driverPayOf, isDriverCharge } from './driverFees';
 
 /**
  * Is a booking's saved commission and owner share what its final bill says they should be?
@@ -40,7 +41,7 @@ export function staleShares(d: Pick<Books, 'bookings' | 'commissions'>) {
  */
 
 export type LedgerKind = 'payment' | 'refund' | 'deposit_in' | 'deposit_out' | 'deposit_used' | 'owner_payout'
-  | 'company_expense' | 'vehicle_expense' | 'transfer' | 'write_off';
+  | 'company_expense' | 'vehicle_expense' | 'driver_pay' | 'transfer' | 'write_off';
 export interface LedgerEntry {
   id: string;
   date: string;             // YYYY-MM-DD
@@ -59,7 +60,7 @@ export interface LedgerEntry {
 export const KIND_LABEL: Record<LedgerKind, string> = {
   payment: 'Customer payment', refund: 'Refund', deposit_in: 'Deposit received', deposit_out: 'Deposit returned',
   deposit_used: 'Deposit used for bill', owner_payout: 'Owner payout', company_expense: 'Company expense',
-  vehicle_expense: 'Vehicle expense (company paid)', transfer: 'Transfer', write_off: 'Written off',
+  vehicle_expense: 'Vehicle expense (company paid)', driver_pay: 'Driver pay', transfer: 'Transfer', write_off: 'Written off',
 };
 
 export interface Books {
@@ -114,6 +115,11 @@ export function buildLedger(d: Books): LedgerEntry[] {
       }
       else if (p.kind === 'Deposit returned') out.push({ ...base, kind: 'deposit_out', amount: -p.amount, accountId: acc, label: `Deposit returned · ${b.customerName}` });
     });
+    // a company driver paid for taking the car to / from the customer
+    (b.charges ?? []).filter((c) => c.status === 'Charged' && isDriverCharge(c) && c.driverPaidOn).forEach((c) => out.push({
+      id: `${b.id}:drv:${c.id}`, date: c.driverPaidOn!, kind: 'driver_pay', amount: -driverPayOf(c), accountId: accountFor(c.driverPaidMethod, undefined, d.settings),
+      method: c.driverPaidMethod, by: c.driverPaidBy, bookingId: b.id, label: `Driver pay · ${c.driverName ?? 'Driver'}`,
+      detail: [bookingNo(b), b.customerName, car, c.note].filter(Boolean).join(' · ') }));
     if ((b.badDebt ?? 0) > 0) out.push({ id: `${b.id}:bad`, date: completedOn(b) || day(b.endDate), kind: 'write_off', amount: 0, bookingId: b.id,
       label: `Written off · ${b.customerName}`, detail: `${bookingNo(b)} · Rs ${(b.badDebt ?? 0).toLocaleString('en-LK')} not recoverable` });
   });
@@ -148,14 +154,15 @@ export function balances(d: Books, ledger: LedgerEntry[]) {
   return { byAccount: map, unassigned, total: [...map.values()].reduce((s, v) => s + v, 0) + unassigned };
 }
 
-/** What the company made on one completed booking: the bill − what its owners get − a referral fee */
+/** What the company made on one completed booking: the bill − what its owners get − a referral fee − its drivers' pay */
 export function bookingProfit(b: Booking, commissions: Commission[]) {
   const lines = commissions.filter((c) => c.bookingId === b.id);
   const owners = lines.reduce((s, c) => s + c.ownerPayout, 0);
   const commission = lines.reduce((s, c) => s + (c.commissionAmount ?? 0), 0);
   const companyCarried = (b.charges ?? []).filter((c) => c.status === 'Charged' && c.amount < 0 && !c.ownerAdjustmentId && !c.ownerOwedId).reduce((s, c) => s - c.amount, 0);
-  const gross = bookingBill(b) - owners - (b.referralFee ?? 0);
-  return { commission, companyCarried, other: gross - commission + companyCarried, gross };
+  const drivers = bookingDriverPay(b);
+  const gross = bookingBill(b) - owners - (b.referralFee ?? 0) - drivers;
+  return { commission, companyCarried, drivers, other: gross - commission + companyCarried, gross };
 }
 
 export interface PeriodFigures {
@@ -170,7 +177,7 @@ export interface ProfitRow {
   rent: number; charges: number; discount: number; bill: number;
   /** each owner payout line on the booking (the main car, replacement cars, adjustments) */
   ownerLines: { name: string; amount: number; note?: string; paidByHand: boolean }[];
-  owners: number; fee: number; commission: number; carried: number; other: number; depositKept: number; badDebt: number;
+  owners: number; fee: number; drivers: number; commission: number; carried: number; other: number; depositKept: number; badDebt: number;
   /** what the commission and owner share should be on the final bill (undefined: no commission method / exchanged car) */
   check?: ShareCheck;
 }
@@ -190,7 +197,7 @@ export function profitRows(d: Books, start: string, end: string): ProfitRow[] {
       rent: b.totalAmount, charges: b.extraCharges ?? 0, discount: b.discount ?? 0, bill: bookingBill(b),
       ownerLines: lines.map((c) => ({ name: d.owners.find((o) => o.id === c.ownerId)?.name ?? 'Owner', amount: c.ownerPayout, note: c.note,
         paidByHand: c.status === 'Paid' && !c.settlementId })),
-      owners: lines.reduce((s, c) => s + c.ownerPayout, 0), fee: b.referralFee ?? 0,
+      owners: lines.reduce((s, c) => s + c.ownerPayout, 0), fee: b.referralFee ?? 0, drivers: p.drivers,
       commission: p.commission, carried: p.companyCarried, other: p.other,
       depositKept: Math.max(0, (b.depositDeduction ?? 0) - usedForBill), badDebt: b.badDebt ?? 0,
       check: shareCheck(b, d.commissions),
@@ -220,10 +227,11 @@ export function periodFigures(d: Books, ledger: LedgerEntry[], start: string, en
     running, runningPrivate, badDebt, discounts, profit: rentalProfit - running - runningPrivate - badDebt, bookings: rows.length };
 }
 
-/** Money held for others, today: owners' share not paid yet, and customer deposits */
+/** Money held for others, today: owners' share not paid yet, customer deposits and overpayments */
 export function heldForOthers(d: Books) {
   const x = heldDetail(d);
   return { owed: x.owners.reduce((s, o) => s + Math.max(0, o.net), 0), deposits: x.deposits.reduce((s, r) => s + r.amount, 0),
+    overpaid: x.overpaid.reduce((s, r) => s + r.amount, 0),
     unpaidExpenses: x.unpaid.reduce((s, e) => s + e.amount, 0), running: x.running.reduce((s, r) => s + r.share, 0) };
 }
 
@@ -238,6 +246,8 @@ export function heldDetail(d: Books) {
   const deposits = withDeposit.filter((r) => r.b.status === 'Ongoing' || r.b.status === 'Confirmed').sort((a, b) => b.amount - a.amount);
   /** finished or cancelled trips whose deposit was never marked returned / kept — to settle (not counted as held) */
   const unsettled = withDeposit.filter((r) => r.b.status === 'Completed');
+  // customers who paid more than the bill: the extra is theirs until it's given back (recorded as a Refund)
+  const overpaid = d.bookings.map((b) => ({ b, amount: bookingOverpaid(b), car: carOf(d, b.vehicleId) })).filter((r) => r.amount > 0).sort((a, b) => b.amount - a.amount);
   const unpaid = d.companyExpenses.filter((e) => e.status === 'approved');
   // trips still running (or booked with an advance): the owner's share of what the customer has paid so far is held for the
   // owner too — it becomes due (and goes into the monthly payout) when the trip is completed
@@ -248,7 +258,7 @@ export function heldDetail(d: Books) {
     const owner = d.owners.find((o) => o.id === lines[0]?.ownerId)?.name ?? 'Owner';
     return { b, car: carOf(d, b.vehicleId), owner, payout, bill, received, share: bill > 0 ? Math.round((received * payout) / bill) : 0 };
   }).filter((r) => r.share > 0).sort((a, b) => b.share - a.share);
-  return { owners, deposits, unpaid, unsettled, running };
+  return { owners, deposits, unpaid, unsettled, running, overpaid };
 }
 
 /** Each account's balance worked out: opening + money in − money out since the opening date; and the unassigned money */

@@ -11,13 +11,14 @@ import { bookingNo } from '../../lib/bookingRecord';
 import { shareBaseOf, shareWorking } from '../../lib/companyShare';
 import { KIND_LABEL, balanceDetail, heldDetail, profitRows, type Books, type LedgerEntry, type PeriodFigures, type ProfitRow } from '../../lib/ledger';
 import { askConfirm } from '../../lib/dialog';
+import type { SettlementLine } from '../../types';
 
 /*
  * Company accounts → click any figure: how that number was worked out, down to the bookings, accounts and
  * expenses behind it. Read-only; every booking opens its own page.
  */
 
-export type FigureKey = 'cash' | 'owed' | 'deposits' | 'unpaid' | 'own'
+export type FigureKey = 'cash' | 'owed' | 'deposits' | 'overpaid' | 'unpaid' | 'own'
   | 'commission' | 'other' | 'depositKept' | 'carried' | 'rentalProfit' | 'running' | 'private' | 'badDebt' | 'profit'
   | 'collected' | 'depositsIn' | 'depositsOut';
 
@@ -119,6 +120,7 @@ const rowWorking = (r: ProfitRow) => [
   `bill ${rs(r.bill)}${r.charges || r.discount ? ` (rent ${rs(r.rent)}${r.charges ? ` + charges ${rs(r.charges)}` : ''}${r.discount ? ` − discount ${rs(r.discount)}` : ''})` : ''}`,
   `− owner${r.ownerLines.length > 1 ? 's' : ''} ${rs(r.owners)}`,
   r.fee ? `− referral fee ${rs(r.fee)}` : '',
+  r.drivers ? `− driver pay ${rs(r.drivers)}` : '',
   `− commission ${rs(r.commission)}`,
   r.carried ? `+ deductions carried ${rs(r.carried)}` : '',
 ].filter(Boolean).join(' ');
@@ -137,7 +139,7 @@ function Step({ n, label, how, v, bold, red }: { n: string; label: string; how?:
 /** one completed rental, step by step: the bill → the company's commission → the owner's share → what the company keeps */
 function RentalCard({ r, highlight }: { r: ProfitRow; highlight: [string, number]; onGo?: () => void }) {
   const c = r.check;
-  const keeps = r.bill - r.owners - r.fee;
+  const keeps = r.bill - r.owners - r.fee - r.drivers;
   const comOff = !!c && Math.abs(c.savedCommission - c.commission) >= 0.5;
   const ownOff = !!c && Math.abs(c.savedOwner - c.owner) >= 0.5;
   const fix = () => { useStore.getState().refreshPayout(r.b.id); toast.success('Worked out again', `${r.b.customerName}: the commission and the owner's share now follow the final bill.`); };
@@ -164,9 +166,10 @@ function RentalCard({ r, highlight }: { r: ProfitRow; highlight: [string, number
         <Step n="2" label="Company commission" v={r.commission} red={comOff}
           how={r.b.companyShareType ? <>{shareWorking(r.b, shareBaseOf(r.b))}{comOff ? <> → should be <b>{rs(c!.commission)}</b></> : null}</> : 'no commission method on this booking'} />
         <Step n="3" label={`Owner's share${r.ownerLines.length > 1 ? ` (${r.ownerLines.length} lines)` : ''}`} v={r.owners} red={ownOff}
-          how={c ? <>should be bill − commission{r.fee ? ' − referral fee' : ''} = <b>{rs(c.owner)}</b>{r.ownerLines.some((l) => l.paidByHand) ? ' · marked paid by hand' : ''}</> : r.ownerLines.map((l) => `${l.name} ${rs(l.amount)}`).join(' · ')} />
+          how={c ? <>should be bill − commission{r.fee ? ' − referral fee' : ''}{r.drivers ? ' − driver fee' : ''} = <b>{rs(c.owner)}</b>{r.ownerLines.some((l) => l.paidByHand) ? ' · marked paid by hand' : ''}</> : r.ownerLines.map((l) => `${l.name} ${rs(l.amount)}`).join(' · ')} />
         {r.fee > 0 && <Step n="" label="Old referral fee" v={r.fee} />}
-        <Step n="=" label="Company keeps" how="bill − owner's share" v={keeps} bold red={keeps < 0} />
+        {r.drivers > 0 && <Step n="" label="Driver pay" how="a company driver took the car to / from the customer — the driver fee on the bill is not shared with the owner" v={r.drivers} />}
+        <Step n="=" label="Company keeps" how={r.drivers ? "bill − owner's share − driver pay" : "bill − owner's share"} v={keeps} bold red={keeps < 0} />
         {Math.abs(keeps - r.commission) >= 0.5 && <p className="text-xs text-navy-500 pl-5">= commission {rs(r.commission)} {keeps - r.commission >= 0 ? '+' : '−'} {rs(Math.abs(keeps - r.commission))} "other income"</p>}
       </div>
       <button type="button" onClick={() => openBooking(r.b.id)} className="mt-1 text-xs text-navy-500 hover:text-navy-800 underline">View the booking's payments</button>
@@ -225,6 +228,104 @@ function FixAll({ rows }: { rows: ProfitRow[] }) {
   );
 }
 
+
+type Held = ReturnType<typeof heldDetail>;
+const KIND_TAG: Partial<Record<SettlementLine['kind'], [string, string]>> = {
+  fixed: ['Fixed', 'bg-sky-50 text-sky-700'], deduction: ['Owed back', 'bg-red-50 text-red-700'],
+  expense: ['Expense', 'bg-amber-50 text-amber-800'], referral: ['Referral', 'bg-violet-50 text-violet-700'],
+};
+
+/** Owed to owners, organised: pick what's due now / next month / on trips running, then each owner opens into their lines */
+function OwedToOwners({ held, monthStart, payNow, payNext }: { held: Held; monthStart: string; payNow: string; payNext: string }) {
+  type Tab = 'now' | 'next' | 'running';
+  const pick = (t: 'now' | 'next') => held.owners
+    .map((o) => ({ id: o.owner.id, name: o.owner.name, lines: o.lines.filter((l) => (t === 'now' ? l.date < monthStart : l.date >= monthStart)).sort((a, b) => a.date.localeCompare(b.date)) }))
+    .filter((o) => o.lines.length).map((o) => ({ ...o, total: o.lines.reduce((s, l) => s + l.amount, 0) })).sort((a, b) => b.total - a.total);
+  const now = pick('now'), next = pick('next');
+  const runBy = [...new Set(held.running.map((r) => r.owner))].map((name) => {
+    const rows = held.running.filter((r) => r.owner === name);
+    return { name, rows, total: rows.reduce((s, r) => s + r.share, 0) };
+  }).sort((a, b) => b.total - a.total);
+  const sum = (xs: { total: number }[]) => xs.reduce((s, x) => s + x.total, 0);
+  const count = (xs: { lines: unknown[] }[]) => xs.reduce((s, x) => s + x.lines.length, 0);
+  const [tab, setTab] = useState<Tab>(now.length ? 'now' : next.length ? 'next' : 'running');
+  const [open, setOpen] = useState<string | null>(null);
+  const tabs: [Tab, string, string, number, number][] = [
+    ['now', 'Due now', `payout on ${payNow}`, sum(now), count(now)],
+    ['next', 'Completed this month', `payout on ${payNext}`, sum(next), count(next)],
+    ['running', 'On trips running', 'not due yet', sum(runBy), held.running.length],
+  ];
+  const owners = tab === 'running' ? runBy.map((o) => ({ key: o.name, name: o.name, total: o.total, n: o.rows.length }))
+    : (tab === 'now' ? now : next).map((o) => ({ key: o.id, name: o.name, total: o.total, n: o.lines.length }));
+  const row = 'grid grid-cols-[1fr_auto] sm:grid-cols-[96px_1fr_130px] gap-x-3 gap-y-0.5 pl-9 pr-3 py-2 text-sm';
+
+  return (
+    <div>
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2" role="tablist" aria-label="Which money">
+        {tabs.map(([t, label, sub, amount, n]) => (
+          <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => { setTab(t); setOpen(null); }}
+                  className={`text-left rounded-xl border px-2 py-2 sm:px-3 sm:py-2.5 transition ${tab === t ? 'border-navy-800 bg-navy-800 text-white' : 'border-navy-100 bg-white hover:border-navy-300'}`}>
+            <p className={`text-[10px] sm:text-[11px] font-semibold uppercase tracking-wide leading-tight ${tab === t ? 'text-white/70' : 'text-navy-400'}`}>{label}</p>
+            <p className="text-sm sm:text-base font-bold tabular-nums mt-0.5">{rs(amount)}</p>
+            <p className={`text-[10px] sm:text-[11px] ${tab === t ? 'text-white/70' : 'text-navy-400'}`}>{n} line{n === 1 ? '' : 's'}<span className="hidden sm:inline"> · {sub}</span></p>
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-3 rounded-xl border border-navy-100 overflow-hidden">
+        <div className="hidden sm:grid grid-cols-[1fr_70px_130px] gap-3 px-3 py-2 bg-navy-50/70 text-[11px] font-semibold uppercase tracking-wide text-navy-500">
+          <span>Owner</span><span className="text-right">Lines</span><span className="text-right">Amount</span>
+        </div>
+        {!owners.length && <p className="text-sm text-navy-400 px-3 py-3">Nothing in this one.</p>}
+        <div className="divide-y divide-navy-100 max-h-[55vh] overflow-y-auto">
+          {owners.map((o) => {
+            const isOpen = open === o.key;
+            return (
+              <div key={o.key}>
+                <button type="button" onClick={() => setOpen(isOpen ? null : o.key)} aria-expanded={isOpen}
+                        className={`w-full grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_70px_130px] gap-3 items-center px-3 py-2.5 text-left hover:bg-navy-50/60 ${isOpen ? 'bg-navy-50/60' : ''}`}>
+                  <span className="flex items-center gap-2 min-w-0">
+                    <ChevronDown size={15} className={`flex-shrink-0 text-navy-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                    <span className="font-semibold text-sm text-navy-800 truncate">{o.name}</span>
+                    <span className="sm:hidden text-[11px] text-navy-400">· {o.n}</span>
+                  </span>
+                  <span className="hidden sm:block text-right text-sm text-navy-500 tabular-nums">{o.n}</span>
+                  <span className={`text-right text-sm font-bold tabular-nums ${o.total < 0 ? 'text-red-600' : 'text-navy-900'}`}>{rs(o.total)}</span>
+                </button>
+                {isOpen && (
+                  <div className="bg-white border-t border-navy-50 divide-y divide-navy-50">
+                    {tab === 'running'
+                      ? runBy.find((x) => x.name === o.key)!.rows.map((r) => (
+                        <Opener key={r.b.id} id={r.b.id} className={row}>
+                          <span className="hidden sm:block text-xs text-navy-400 pt-0.5">{r.b.status}</span>
+                          <span className="min-w-0"><span className="text-navy-800">{r.car} · {r.b.customerName}</span>
+                            <span className="block text-xs text-navy-400">{bookingNo(r.b)} · paid {rs(r.received)} of {rs(r.bill)} → {Math.round((r.received / Math.max(1, r.bill)) * 100)}% of the owner's {rs(r.payout)}</span></span>
+                          <span className="text-right font-semibold tabular-nums text-navy-800">{rs(r.share)}</span>
+                        </Opener>
+                      ))
+                      : (tab === 'now' ? now : next).find((x) => x.id === o.key)!.lines.map((l) => {
+                        const tag = KIND_TAG[l.kind];
+                        return (
+                          <Opener key={l.id} id={l.bookingId} className={row}>
+                            <span className="hidden sm:block text-xs text-navy-400 pt-0.5 tabular-nums">{fmtDay(l.date)}</span>
+                            <span className="min-w-0">
+                              <span className="text-navy-800">{tag && <span className={`mr-1.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ${tag[1]}`}>{tag[0]}</span>}{l.label.replace(/^Fixed amount · /, '')}</span>
+                              <span className="block text-xs text-navy-400"><span className="sm:hidden">{fmtDay(l.date)} · </span>{l.detail}</span>
+                            </span>
+                            <span className={`text-right font-semibold tabular-nums ${l.amount < 0 ? 'text-red-600' : 'text-navy-800'}`}>{rs(l.amount)}</span>
+                          </Opener>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
 export default function FigureExplain({ k, onClose, books, ledger, f, start, end, periodText, admin }: {
   k: FigureKey | null; onClose: () => void; books: Books; ledger: LedgerEntry[]; f: PeriodFigures;
   start: string; end: string; periodText: string; admin: boolean;
@@ -246,6 +347,7 @@ export default function FigureExplain({ k, onClose, books, ledger, f, start, end
   const monthStart = `${new Date().toISOString().slice(0, 7)}-01`;
   const payDay = (k: 'now' | 'next') => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth() + (k === 'now' ? 0 : 1), 5).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }); };
   const deps = held.deposits.reduce((s, r) => s + r.amount, 0);
+  const over = held.overpaid.reduce((s, r) => s + r.amount, 0);
   const unpaid = held.unpaid.reduce((s, e) => s + e.amount, 0);
   const inP = (x: string) => x >= start && x <= end;
   const ce = books.companyExpenses.filter((e) => (e.status === 'approved' || e.status === 'paid') && inP(e.date));
@@ -289,23 +391,14 @@ export default function FigureExplain({ k, onClose, books, ledger, f, start, end
       {!bal.accounts.length && <Warn>No company accounts are set up yet, so all of this is "not assigned" — it's every payment, deposit, refund and payout recorded since {fmtDay(books.from)}, not a bank balance. Add the cash box and bank accounts (Accounts tab) with their balances on {fmtDay(books.from)}, and this becomes the real money you hold.</Warn>}
     </>],
     owed: ["Owed to owners", <>
-      <Note>The owners' share of the money the company holds. <b>Completed trips</b> are paid once a month (trips completed in a month are paid on the 5th of the next month). On <b>trips still running</b>, the owner's share of what the customer has paid so far is theirs too — it joins their payout when the trip is completed.</Note>
-      <Sum lines={[
-        ['Completed — due at the payout on ' + payDay('now'), held.owners.reduce((s, o) => s + o.lines.filter((l) => l.date < monthStart).reduce((t, l) => t + l.amount, 0), 0)],
-        ['Completed this month — paid on ' + payDay('next'), held.owners.reduce((s, o) => s + o.lines.filter((l) => l.date >= monthStart).reduce((t, l) => t + l.amount, 0), 0)],
-        ['On trips still running — share of what was paid so far', runningShare],
-      ]} result={['Owed to owners', owed + runningShare]} />
-      <p className="text-[11px] text-navy-400 mt-1">Owner payouts opens on the month that is due now — use the › arrow there to see this month's completed trips.</p>
-      {held.owners.map((o) => (
-        <List key={o.owner.id} title={`${o.owner.name} · rentals ${rs(o.rentals)}${o.deductions ? ` · adjustments ${rs(o.deductions)}` : ''}${o.expenses ? ` − expenses ${rs(o.expenses)}` : ''} = ${rs(o.net)}`}>
-          {o.lines.map((l) => <Item key={l.id} to={l.bookingId ? `/bookings/${l.bookingId}` : undefined} onGo={go} title={l.label} sub={`${fmtDay(l.date)} · ${l.detail ?? ''}`} amount={l.amount} />)}
-        </List>
-      ))}
-      {held.owners.some((o) => o.net < 0) && <Warn>An owner whose expenses are more than their rentals is counted as 0 here (they owe the company, not the other way).</Warn>}
-      <List title={`On trips still running · ${held.running.length} — not due yet`} empty={!held.running.length}>
-        {held.running.map((r) => <Item key={r.b.id} to={`/bookings/${r.b.id}`} onGo={go} title={<><b>{r.owner}</b> <span className="text-navy-400">· {r.b.customerName} · {bookingNo(r.b)}</span></>}
-          sub={`${r.b.status} · ${r.car} · customer paid ${rs(r.received)} of ${rs(r.bill)} → owner's share ${rs(r.payout)} × ${Math.round((r.received / Math.max(1, r.bill)) * 100)}%`} amount={r.share} />)}
-      </List>
+      <Note>The owners' share of the money the company holds. <b>Completed trips</b> are paid once a month, on the 5th of the next month. On <b>trips still running</b>, the owner's share of what the customer has paid so far is theirs too — it joins their payout when the trip is completed.</Note>
+      <div className="flex items-center justify-between rounded-xl bg-amber-50 text-amber-900 px-4 py-3 mb-3">
+        <span className="text-sm font-semibold">Owed to owners in total</span>
+        <span className="text-lg font-bold tabular-nums">{rs(owed + runningShare)}</span>
+      </div>
+      <OwedToOwners held={held} monthStart={monthStart} payNow={payDay('now')} payNext={payDay('next')} />
+      {held.owners.some((o) => o.net < 0) && <Warn>An owner whose expenses are more than their rentals is counted as 0 in the total (they owe the company, not the other way).</Warn>}
+      <p className="text-[11px] text-navy-400 mt-2">Click an owner to see their lines; click a line to open the booking. Owner payouts opens on the month that is due now — use the › arrow there for this month's.</p>
     </>],
     deposits: ['Customer deposits held', <>
       <Note>Security deposits on bookings that are <b>confirmed or on rent</b> — received − returned − kept or used for the bill. This money is the customers' until it's settled at the end of the trip.</Note>
@@ -316,6 +409,14 @@ export default function FigureExplain({ k, onClose, books, ledger, f, start, end
       <Sum lines={[['Deposits held', deps]]} result={['Customer deposits held', deps]} />
       {held.unsettled.length > 0 && <UnsettledDeposits rows={held.unsettled} />}
     </>],
+    overpaid: ['Overpayments to refund', <>
+      <Note>Customers who paid <b>more than the bill</b> and haven't had the difference back yet (paid − bill, after any refund already recorded; the deposit is separate). This money is the customers'. When you give it back, record it as a <b>Refund</b> in the booking's Payments and it drops off here.</Note>
+      <List title={`Bookings to refund · ${held.overpaid.length}`} empty={!held.overpaid.length}>
+        {held.overpaid.map((r) => <Item key={r.b.id} to={`/bookings/${r.b.id}`} onGo={go} title={<><b>{r.b.customerName}</b> <span className="text-navy-400">· {bookingNo(r.b)}</span></>}
+          sub={`${r.b.status}${r.car ? ` · ${r.car}` : ''}`} amount={r.amount} />)}
+      </List>
+      <Sum lines={[['Overpayments to refund', over]]} result={['Overpayments to refund', over]} />
+    </>],
     unpaid: ['Approved expenses not paid', <>
       <Note>Company expenses that were approved but haven't been marked paid yet.</Note>
       <List title={`Expenses · ${held.unpaid.length}`} empty={!held.unpaid.length}>
@@ -323,9 +424,9 @@ export default function FigureExplain({ k, onClose, books, ledger, f, start, end
       </List>
     </>],
     own: ["Company's own money", <>
-      <Note>The money in the accounts that is really the company's: take off what belongs to the owners, the customers' deposits and the bills already approved.</Note>
-      <Sum lines={[['Money in our accounts', cashTotal], ['Owed to owners — completed trips', owed, '−'], ["Owners' share on trips still running", runningShare, '−'], ['Customer deposits held', deps, '−'], ['Approved expenses not paid', unpaid, '−']]}
-        result={["Company's own money", cashTotal - owed - runningShare - deps - unpaid]} />
+      <Note>The money in the accounts that is really the company's: take off what belongs to the owners, the customers' deposits and overpayments, and the bills already approved.</Note>
+      <Sum lines={[['Money in our accounts', cashTotal], ['Owed to owners — completed trips', owed, '−'], ["Owners' share on trips still running", runningShare, '−'], ['Customer deposits held', deps, '−'], ...(over > 0 ? [['Overpayments to refund', over, '−' as const] as [string, number, '−']] : []), ['Approved expenses not paid', unpaid, '−']]}
+        result={["Company's own money", cashTotal - owed - runningShare - deps - over - unpaid]} />
       {!books.accounts.length && <Warn>"Money in our accounts" is only the money recorded since {fmtDay(books.from)} (no accounts set up yet), so this figure isn't the real position until the accounts and their opening balances are added.</Warn>}
     </>],
     commission: ['Company commission', <>

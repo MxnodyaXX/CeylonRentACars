@@ -20,6 +20,7 @@ const TEAM_PAGES: Record<string, StaffAbility | StaffPart | (StaffAbility | Staf
   '/agreements': ['canViewInquiries', 'canSendAgreements', 'canVerifyPayments', 'canAgreementWording'],
   '/agreement-design': 'canAgreementDesign',
   '/invoice-design': 'canDesignInvoice',
+  '/sms-templates': ['canSmsTemplatesView', 'canSmsTemplatesEdit'],
   '/payment-checks': ['canVerifyPayments', 'canTakePayments'],
   // Brian and IT only
   '/partners': false, '/website': false, '/whatsapp-setup': false, '/whatsapp-templates': false, '/permissions': false,
@@ -29,7 +30,7 @@ const TEAM_PAGES: Record<string, StaffAbility | StaffPart | (StaffAbility | Staf
 const OWNER_PAGES: Record<string, Parameters<ReturnType<typeof useAuthStore.getState>['can']>[0] | true | false> = {
   '/': true, '/vehicles': true, '/bookings': true, '/commissions': true, '/notifications': true, '/settings': true,
   // never for owners: Inquiries, Messages and Customers — the customers are the company's (lib/ownerPrivacy)
-  '/inquiries': false, '/messages': false, '/customers': false, '/sms-log': false, '/changes': false, '/agreement-design': false, '/invoice-design': false,
+  '/inquiries': false, '/messages': false, '/customers': false, '/sms-log': false, '/changes': false, '/agreement-design': false, '/invoice-design': false, '/sms-templates': false,
   '/expenses': 'canViewExpenses', '/drivers': 'canViewDrivers',
   '/handovers': 'canViewHandovers', '/referrals': 'canViewReferrals', '/incomplete': 'canViewIncomplete',
 };

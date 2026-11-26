@@ -28,6 +28,7 @@ const CAT: Record<LedgerKind, { label: string; icon: typeof Wallet; tone: string
   owner_payout:    { label: 'Owner payout',      icon: UserRound,      tone: 'bg-amber-50 text-amber-700' },
   company_expense: { label: 'Company expense',   icon: Receipt,        tone: 'bg-orange-50 text-orange-700' },
   vehicle_expense: { label: 'Vehicle expense',   icon: Car,            tone: 'bg-orange-50 text-orange-700' },
+  driver_pay:      { label: 'Driver pay',        icon: UserRound,      tone: 'bg-orange-50 text-orange-700' },
   transfer:        { label: 'Transfer',          icon: ArrowLeftRight, tone: 'bg-navy-100 text-navy-700' },
   write_off:       { label: 'Written off',       icon: X,              tone: 'bg-navy-100 text-navy-600' },
 };

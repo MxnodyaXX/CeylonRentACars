@@ -1298,6 +1298,21 @@ export const useStore = create<AppState>()(
         get().refreshPayout(id);
       },
 
+      setDriverPaid: (id, chargeId, paid, by) => {
+        const b = get().bookings.find((x) => x.id === id);
+        const c = b?.charges?.find((x) => x.id === chargeId);
+        if (!b || !c || c.kind !== 'Driver') return;
+        const pay = Math.max(0, Math.round(c.driverPay ?? c.amount));
+        get().logBookingActivity(id, { by, type: 'Charge', text: paid
+            ? `Driver ${c.driverName ?? ''} paid Rs ${pay.toLocaleString()} (${paid.method}, ${paid.on})`
+            : `Driver ${c.driverName ?? ''} pay of Rs ${pay.toLocaleString()} marked not paid` }, {
+          charges: (b.charges ?? []).map((x) => (x.id === chargeId
+            ? (paid ? { ...x, driverPaidOn: paid.on, driverPaidMethod: paid.method, driverPaidBy: by } : { ...x, driverPaidOn: undefined, driverPaidMethod: undefined, driverPaidBy: undefined })
+            : x)),
+        });
+        toast.success(paid ? 'Driver paid' : 'Marked not paid', `${c.driverName ?? 'Driver'} · Rs ${pay.toLocaleString()}`);
+      },
+
       // Pickup / return handover with its checklist — starts or completes the rental
       adjustOwnerPayout: (bookingId, a) => {
         const b = get().bookings.find((x) => x.id === bookingId);

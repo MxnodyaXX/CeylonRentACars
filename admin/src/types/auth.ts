@@ -15,7 +15,9 @@ export type StaffAbility =
   // change the agreements themselves: printed design, e-Agreement wording drafts (security/34_agreement_editors.sql)
   | 'canEditAgreements'
   // Settings → Invoice design: the printed invoice (security/35_invoice_design.sql)
-  | 'canDesignInvoice';
+  | 'canDesignInvoice'
+  // Settings → SMS templates: see / change the wording of the texts (security/36_sms_templates.sql)
+  | 'canSmsTemplates';
 
 /** One part of an ability that can be switched off on its own (Permissions → Team → open the ability).
  *  Not set = follows the ability. Checked in the app; the database checks the ability itself. */
@@ -25,7 +27,9 @@ export type StaffPart =
   | 'canHandoverPickup' | 'canHandoverReturn'
   | 'canFinanceCommissions' | 'canFinancePayouts' | 'canFinanceAccounts' | 'canFinanceCredit'
   // these two are checked by the database too (34)
-  | 'canAgreementDesign' | 'canAgreementWording';
+  | 'canAgreementDesign' | 'canAgreementWording'
+  // changing the SMS wording is checked by the database too (36)
+  | 'canSmsTemplatesView' | 'canSmsTemplatesEdit';
 export type StaffPerms = Partial<Record<StaffAbility | StaffPart, boolean>>;
 
 export interface AppUser {

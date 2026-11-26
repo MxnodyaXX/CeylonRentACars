@@ -33,7 +33,7 @@ import {
   CHECK_ITEMS, customerDetailsMessage, customerDetailsToAsk, missingInfo, parseChanges, bookingNo, deleteBookingFile, depositHeld, fileUrl, historyOf, ledgerOf, legacyAdvance, plainNotes, priceBreakdown, chargeLine, type PriceLine, rs, uploadBookingFile, newId, shownStatus,
 } from '../../lib/bookingRecord';
 import { durationLabel, UNIT, RentalType } from '../../lib/rentalPeriod';
-import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue } from '../../lib/credit';
+import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue, bookingOverpaid } from '../../lib/credit';
 import { buildBookingWhatsAppMsg, openWhatsApp } from '../../lib/whatsapp';
 import { printBookingConfirmation } from '../../lib/printReceipt';
 import { sendSms } from '../../lib/sms';
@@ -725,6 +725,7 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
   const { recordPayment, settleDeposit, addCharge, waiveCharge, vehicles, payFromDeposit } = useStore();
   const ledger = ledgerOf(b);
   const held = depositHeld(b);
+  const overpaid = bookingOverpaid(b);   // paid over the bill and not given back yet
   // the payment types this login may record (Permissions → Team → Payments & deposits)
   const kinds = PAYMENT_KINDS.filter((k) => (k === 'Payment' || k === 'Advance') ? parts.record : k === 'Refund' ? parts.refund : parts.deposit);
   const [pay, setPay] = useState({ kind: (kinds[0] ?? 'Payment') as PaymentKind, amount: price.due || 0, method: 'Cash', receiptNo: '', note: '', accountId: '' });
@@ -770,7 +771,7 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
           ['Deductions & discount', offTotal ? `− ${rs(offTotal)}` : 'None', 'bg-emerald-50/60 text-emerald-800', offTotal ? `${offLines.length} item${offLines.length === 1 ? '' : 's'}` : ''],
           ['Final bill', rs(price.bill), 'bg-navy-800 text-white', 'what the customer pays'],
           ['Paid', rs(price.paid), 'bg-emerald-50 text-emerald-800', `${moneyLines.length} payment${moneyLines.length === 1 ? '' : 's'}`],
-          ['Balance due', price.due > 0 ? rs(price.due) : price.due < 0 ? `Overpaid ${rs(-price.due)}` : 'Paid in full', price.due > 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800', ''],
+          ['Balance due', price.due > 0 ? rs(price.due) : overpaid > 0 ? `${rs(overpaid)} to refund` : 'Paid in full', price.due > 0 ? 'bg-red-50 text-red-700' : overpaid > 0 ? 'bg-violet-50 text-violet-800' : 'bg-emerald-50 text-emerald-800', overpaid > 0 ? 'paid more than the bill — give it back, then record a Refund below' : ''],
           ['Deposit', b.depositType === 'cash' ? (held > 0 ? `${rs(held)} held` : (b.depositAmount ?? 0) > 0 ? 'Settled' : '—') : b.depositType ? 'Held item' : 'None', 'bg-amber-50 text-amber-800',
             b.depositType === 'cash' && (b.depositAmount ?? 0) > 0 ? `${rs(b.depositAmount ?? 0)} taken · not part of the bill` : b.depositType ? (b.depositAssetDescription ?? b.depositType) : ''],
         ] as const).map(([k, v, cls, sub]) => (
@@ -893,6 +894,11 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
                       {c.amount < 0 && <span className="mr-1.5 rounded bg-emerald-50 px-1 py-px text-[10px] font-semibold uppercase tracking-wide text-emerald-700 no-underline">Deduction</span>}
                       {l.label}
                       <span className="block text-xs text-navy-400 leading-snug">{[l.detail, fmtDate(c.date)].filter(Boolean).join(' · ')}</span>
+                      {c.kind === 'Driver' && c.status === 'Charged' && (
+                        <span className={`block text-xs leading-snug ${c.driverPaidOn ? 'text-emerald-700' : 'text-amber-700'}`}>
+                          {c.driverName ?? 'Driver'} gets {rs(Math.round(c.driverPay ?? c.amount))} · {c.driverPaidOn ? `paid ${fmtDate(c.driverPaidOn)} (${c.driverPaidMethod ?? 'cash'})` : 'not paid yet (Drivers page)'}
+                        </span>
+                      )}
                     </span>
                     <span className="flex items-center gap-2 flex-shrink-0">
                       <b className={c.amount < 0 ? 'text-emerald-700' : ''}>{c.amount < 0 ? `− ${rs(-c.amount)}` : rs(c.amount)}</b>
@@ -946,7 +952,7 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
                     detail={[p.method !== '—' ? p.method : '', p.receiptNo, p.id.startsWith('legacy') ? 'recorded before the payment log' : p.note].filter(Boolean).join(' · ')}
                     amount={p.kind === 'Refund' ? p.amount : -p.amount} />
             ))}
-            <Step label={price.due < 0 ? 'Overpaid' : price.due > 0 ? 'Balance due' : 'Balance due — paid in full'} amount={Math.abs(price.due)} total strong tone={price.due > 0 ? 'due' : 'ok'} />
+            <Step label={overpaid > 0 ? 'Overpaid — to refund' : price.due > 0 ? 'Balance due' : 'Balance due — paid in full'} amount={overpaid > 0 ? overpaid : price.due} total strong tone={price.due > 0 ? 'due' : 'ok'} />
             {b.depositType === 'cash' && (b.depositAmount ?? 0) > 0 && (
               <div className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
                 <b>Security deposit (separate from the bill):</b> {rs(b.depositAmount ?? 0)} taken

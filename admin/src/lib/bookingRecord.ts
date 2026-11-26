@@ -4,7 +4,7 @@
    Booking Details window and the store.
    ===================================================================== */
 import { supabase, supabaseEnabled } from './supabase';
-import { bookingBill, bookingDue, bookingPaid } from './credit';
+import { bookingBill, bookingDue, bookingOverpaid, bookingPaid } from './credit';
 import { UNIT, RentalType } from './rentalPeriod';
 import { fullDayRate, partDayText } from './partDay';
 import type { ActivityEntry, Booking, ExtraCharge, PaymentEntry, Vehicle } from '../types';
@@ -53,6 +53,8 @@ export function chargeLine(c: ExtraCharge): PriceLine {
   // "Extra km: 722 km × Rs 50 (2,922 km driven in CBU-0745 + CBU-0649)"
   const km = note.match(/^Extra km: (.*)$/);
   if (km) return { label: 'Extra km', detail: km[1].replace(/ \((.*)\)$/, ' · $1'), amount: c.amount, group: 'charge' };
+  // "Thisga — took the car to the customer (BIA airport)" — the customer sees the trip, not what the driver is paid
+  if (c.kind === 'Driver') return { label: c.driverTrip === 'collection' ? 'Driver — vehicle collected' : 'Driver — vehicle delivered', detail: note.split(' · driver gets')[0] || undefined, amount: c.amount, group: 'charge' };
   return { label: c.kind, detail: note || undefined, amount: c.amount, group: 'charge' };
 }
 
@@ -345,6 +347,9 @@ export function missingInfo(b: Booking): MissingItem[] {
   if (b.status === 'Completed') {
     if (!b.checklists?.return) out.push({ label: 'Return checklist', tab: 'vehicle', after: true });
     if (depositHeld(b) > 0) out.push({ label: 'Deposit to settle', tab: 'payments', critical: true });
+  }
+  if (bookingOverpaid(b) > 0 && (b.status === 'Completed' || b.status === 'Ongoing')) {
+    out.push({ label: 'Overpayment to refund', tab: 'payments', critical: b.status === 'Completed' });
   }
   return out;
 }

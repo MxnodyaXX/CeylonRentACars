@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertCircle, ArrowRight, Camera, CheckCircle, ChevronDown, Clock, Info, Loader2, PlayCircle, Plus, Receipt, Repeat, ShieldAlert, Trash2, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Camera, UserCheck, CheckCircle, ChevronDown, Clock, Info, Loader2, PlayCircle, Plus, Receipt, Repeat, ShieldAlert, Trash2, X } from 'lucide-react';
 import Modal from './Modal';
 import SignaturePad from './SignaturePad';
 import { shareSummary } from '../../lib/ownerTerms';
@@ -22,6 +22,8 @@ import { METER_LABEL, kmWithMeter, meterOf } from '../../lib/tripKm';
 import type { BdSwap } from '../../lib/breakdowns';
 import type { ReactNode } from 'react';
 import { askConfirm } from '../../lib/dialog';
+import { TRIP_LABEL, driverJobs, driverPayOf, isDriverCharge } from '../../lib/driverFees';
+import { Link } from 'react-router-dom';
 
 type CoOpt = 'booked' | 'percent' | 'amount' | 'perday' | 'none';
 
@@ -81,6 +83,27 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   const pkTotal = Math.max(0, Math.round(Number(pkRecv) || 0));
   const pkDeposit = pkDepOn ? Math.max(0, Math.round(Number(pkDep) || 0)) : 0;
   const pkRent = Math.max(0, pkTotal - pkDeposit);
+  // a company driver took the car to the customer (pickup) or brought it back (return) — charged on the bill, paid to the driver
+  const drivers = useStore((s) => s.drivers);
+  const allBookings = useStore((s) => s.bookings);
+  const [drvOn, setDrvOn] = useState(false);
+  const [drvId, setDrvId] = useState('');
+  const [drvCharge, setDrvCharge] = useState('');
+  const [drvPayIn, setDrvPayIn] = useState('');      // '' = the driver gets what the customer is charged
+  const [drvPaidNow, setDrvPaidNow] = useState(false);
+  const [drvMethod, setDrvMethod] = useState('Cash');
+  const drvTrip = kind === 'pickup' ? 'delivery' as const : 'collection' as const;
+  const driver = drivers.find((d) => d.id === drvId);
+  const drvFee = drvOn ? Math.max(0, Math.round(Number(drvCharge) || 0)) : 0;
+  const drvPay = !drvOn ? 0 : drvPayIn.trim() === '' ? drvFee : Math.max(0, Math.round(Number(drvPayIn) || 0));
+  // driver fees already on this booking (e.g. the delivery, when the car is now being collected)
+  const drvBefore = (b.charges ?? []).filter((c) => c.status === 'Charged' && isDriverCharge(c));
+  const pickDriver = (id: string) => {
+    setDrvId(id);
+    // the amount this driver was last charged at, as a start
+    const last = driverJobs(allBookings, id)[0]?.c;
+    if (last && drvCharge.trim() === '') { setDrvCharge(String(last.amount)); if (driverPayOf(last) !== last.amount) setDrvPayIn(String(driverPayOf(last))); }
+  };
   const { vehicles, commissions, recordHandover, addCharge, recordPayment, settleDeposit, updateVehicle, editBooking, updateCommission, addSwapPayout } = useStore();
   const by = useAuthStore((s) => s.currentUser?.name) ?? 'Staff';
   const isAdmin = useAuthStore((s) => s.isAdmin());
@@ -275,7 +298,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   // a discount given at the return (e.g. rounding Rs 46,040 down to Rs 46,000) — off the bill before the payment is taken
   const [discIn, setDiscIn] = useState('');
   const discNow = isReturn && canPay ? Math.max(0, Math.round(Number(discIn) || 0)) : 0;
-  const newBill = price.bill + partChange - earlyCut + rentChange + customAdj + kmCharge + extrasTotal + lateCharge - dedTotal - discNow;
+  const newBill = price.bill + partChange - earlyCut + rentChange + customAdj + kmCharge + extrasTotal + lateCharge - dedTotal - discNow + (isReturn ? drvFee : 0);
   const dueNow = Math.max(0, newBill - price.paid);
   const refundDue = Math.max(0, price.paid - newBill);
   const [refundNow, setRefundNow] = useState(true);
@@ -353,6 +376,8 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
     if (!recover && !fuel) return setError('Choose the fuel level.');
     if (finalLeg?.wrong && finalLeg.from != null) return setError(`The odometer can't be lower than ${finalLeg.from.toLocaleString()} km (${finalLeg.part.split(' → ')[0].toLowerCase()}).`);
     if (isReturn && swapGaps.length && !kmAlreadyCharged && !kmAck) return setError('Odometer readings of a breakdown replacement are missing — enter them under Extra mileage, or tick that the bill goes out without those km.');
+    if (drvOn && !drvId) return setError('Choose the driver who drove the car.');
+    if (drvOn && drvFee <= 0 && drvPay <= 0) return setError('Enter the driver charge for the customer (or what the driver gets).');
     if (recover && !rcReason) return setError('Choose why the vehicle was recovered.');
     if (recover && rcRent === 'custom' && rcCustom.trim() === '') return setError('Enter the rent the customer owes.');
     if (recover && remaining > 0 && !owedAs) return setError(`${rs(remaining)} is still owed — choose to keep it as credit or write it off as bad debt.`);
@@ -428,6 +453,17 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
         });
       }
     }
+    const addDriverFee = () => {
+      if (!drvOn || !driver) return;
+      const where = location.trim();
+      addCharge(b.id, {
+        kind: 'Driver', amount: drvFee, date: today(), by,
+        note: `${driver.name} — ${TRIP_LABEL[drvTrip].toLowerCase()}${where ? ` (${where})` : ''}${drvPay !== drvFee ? ` · driver gets Rs ${drvPay.toLocaleString('en-LK')}` : ''}`,
+        driverId: driver.id, driverName: driver.name, driverTrip: drvTrip, driverPay: drvPay,
+        ...(drvPaidNow ? { driverPaidOn: today(), driverPaidMethod: drvMethod, driverPaidBy: by } : {}),
+      });
+    };
+    if (kind === 'pickup') addDriverFee();
     // pickup: the money handed over now — the rent part as a payment, the deposit part as the security deposit
     if (kind === 'pickup' && canPay && pkTotal > 0) {
       if (pkDeposit > pkTotal) return setError("The deposit part can't be more than the money received.");
@@ -462,6 +498,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
       if (kmCharge > 0 && kmMode === 'amount') addCharge(b.id, { kind: 'Other', amount: kmCharge, date: today(), note: `Extra km: ${extraKm.toLocaleString()} km — agreed amount for the km (works out to Rs ${(Math.round((kmCharge / Math.max(1, extraKm)) * 100) / 100).toLocaleString('en-LK')}/km)${carsUsed.length > 1 ? ` (${driven!.toLocaleString()} km driven in ${carsUsed.join(' + ')})` : ''}`, by });
       else if (kmCharge > 0) addCharge(b.id, { kind: 'Other', amount: kmCharge, date: today(), note: `Extra km: ${billKm.toLocaleString()} km × Rs ${rate.toLocaleString()}${freeKm > 0 ? ` (${extraKm.toLocaleString()} km over the included ${includedKm.toLocaleString()} − ${freeKm.toLocaleString()} km given free)` : ''}${noFreeKm ? ' (no free km on this trip)' : ''}${carsUsed.length > 1 ? ` (${driven!.toLocaleString()} km driven in ${carsUsed.join(' + ')})` : ''}`, by });
       if (kmCharge === 0 && freeKm > 0 && extraKm > 0 && canPay) useStore.getState().logBookingActivity(b.id, { by, type: 'Note', text: `Extra km not charged: ${Math.min(extraKm, freeKm).toLocaleString()} km given free` });
+      addDriverFee();
       extras.forEach((x) => {
         const amount = Math.max(0, Number(x.amount) || 0);
         if (amount > 0) addCharge(b.id, { kind: x.kind, amount, date: today(), note: x.note.trim() || undefined, by });
@@ -573,6 +610,50 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
               </section>
             )}
 
+            <section className={`rounded-xl border p-3 space-y-2.5 ${drvOn ? 'border-navy-300 bg-white' : 'border-navy-100'}`}>
+              <label className="flex items-start gap-2 text-sm text-navy-800 cursor-pointer">
+                <input type="checkbox" className="mt-0.5" checked={drvOn} onChange={(e) => setDrvOn(e.target.checked)} />
+                <span><b className="inline-flex items-center gap-1"><UserCheck size={14} /> {kind === 'pickup' ? 'A driver took the car to the customer' : 'A driver brought the car back from the customer'}</b>
+                  <span className="block text-xs text-navy-500">e.g. to the airport or a hotel. The driver fee goes on the customer's bill and is paid to the driver, not shared with the car's owner.</span></span>
+              </label>
+              {drvBefore.length > 0 && (
+                <p className="text-xs text-navy-500 pl-6">Already on this bill: {drvBefore.map((c) => `${c.driverName ?? 'Driver'} ${rs(c.amount)} (${c.driverTrip === 'collection' ? 'return' : 'delivery'})`).join(' · ')}</p>
+              )}
+              {drvOn && (drivers.length === 0 ? (
+                <p className="text-xs text-amber-800 bg-amber-50 rounded-lg px-2.5 py-1.5 ml-6">No drivers yet. Add them on the <Link to="/drivers" className="underline font-semibold">Drivers</Link> page first.</p>
+              ) : (
+                <div className="pl-6 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <label className="text-[11px] text-navy-500">Driver *
+                      <select className="input !py-1.5 mt-0.5" value={drvId} onChange={(e) => pickDriver(e.target.value)}>
+                        <option value="">Choose…</option>
+                        {[...drivers].sort((x, y) => Number(x.status === 'Off') - Number(y.status === 'Off') || x.name.localeCompare(y.name)).map((d) => (
+                          <option key={d.id} value={d.id}>{d.name}{d.status === 'Off' ? ' (off)' : ''}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="text-[11px] text-navy-500">Charge the customer (Rs) *
+                      <input className="input !py-1.5 mt-0.5" type="number" min="0" value={drvCharge} placeholder="e.g. 3500" onChange={(e) => { setDrvCharge(e.target.value); setCollect(null); }} />
+                    </label>
+                    <label className="text-[11px] text-navy-500">Driver gets (Rs)
+                      <input className="input !py-1.5 mt-0.5 placeholder:text-navy-700" type="number" min="0" value={drvPayIn} placeholder={drvFee ? String(drvFee) : 'same as the charge'} onChange={(e) => setDrvPayIn(e.target.value)} />
+                    </label>
+                  </div>
+                  <label className="flex flex-wrap items-center gap-2 text-sm text-navy-700">
+                    <input type="checkbox" checked={drvPaidNow} onChange={(e) => setDrvPaidNow(e.target.checked)} />
+                    {driver?.name ?? 'The driver'} is paid now
+                    {drvPaidNow && <select className="input !py-1 !w-auto text-sm" value={drvMethod} onChange={(e) => setDrvMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select>}
+                  </label>
+                  {(drvFee > 0 || drvPay > 0) && (
+                    <p className="text-xs rounded-lg bg-navy-50 px-2.5 py-1.5 text-navy-700">
+                      <b>+ {rs(drvFee)}</b> on {b.customerName}'s bill · <b>{rs(drvPay)}</b> to {driver?.name ?? 'the driver'}{drvPaidNow ? ` (paid now, ${drvMethod.toLowerCase()})` : ', owed (shown on the Drivers page)'}
+                      {drvFee !== drvPay && <> · the company {drvFee > drvPay ? 'keeps' : 'pays'} {rs(Math.abs(drvFee - drvPay))}</>}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </section>
+
             {driven !== undefined && driven >= 0 && (
               <div className={`rounded-xl px-3 py-2.5 text-sm ${extraKm ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-800'}`}>
                 <b>{driven.toLocaleString()} km</b> driven{carsUsed.length > 1 ? ` in ${carsUsed.length} cars` : ''} · {includedKm.toLocaleString()} km included
@@ -631,7 +712,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
               <div className="rounded-xl border border-navy-100 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="text-sm font-semibold text-navy-800 flex items-center gap-1.5"><Receipt size={15} /> Payment at the pickup</p>
-                  <p className="text-xs text-navy-500">Bill {rs(price.bill)} · paid so far {rs(price.paid)}{price.due > 0 ? <> · <b className="text-red-600">balance {rs(price.due)}</b></> : ' · paid in full'}</p>
+                  <p className="text-xs text-navy-500">Bill {rs(price.bill + drvFee)}{drvFee > 0 ? ` (with the driver ${rs(drvFee)})` : ''} · paid so far {rs(price.paid)}{price.due + drvFee > 0 ? <> · <b className="text-red-600">balance {rs(price.due + drvFee)}</b></> : ' · paid in full'}</p>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <label className="text-[11px] text-navy-500">Money received now (Rs)
@@ -654,7 +735,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                   <p className={`text-xs rounded-lg px-2.5 py-1.5 ${pkDeposit > pkTotal ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'}`}>
                     {pkDeposit > pkTotal ? "The deposit part can't be more than the money received."
                       : <>{rs(pkTotal)} received → <b>{rs(pkRent)}</b> towards the rent{pkDeposit > 0 && <> + <b>{rs(pkDeposit)}</b> security deposit (kept apart, given back at the return)</>}
-                        {pkRent > 0 && <> · balance after: {rs(Math.max(0, price.due - pkRent))}{price.due - pkRent < 0 ? ` (${rs(pkRent - price.due)} more than the bill)` : ''}</>}</>}
+                        {pkRent > 0 && <> · balance after: {rs(Math.max(0, price.due + drvFee - pkRent))}{price.due + drvFee - pkRent < 0 ? ` (${rs(pkRent - price.due - drvFee)} more than the bill)` : ''}</>}</>}
                   </p>
                 )}
               </div>
@@ -1102,6 +1183,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
 
             {/* totals and payment collected now */}
             <div className="rounded-xl bg-navy-800 text-white p-3 space-y-2">
+              {drvFee > 0 && <div className="flex justify-between text-sm"><span className="opacity-70">Driver fee · {driver?.name ?? 'driver'}</span><b>+ {rs(drvFee)}</b></div>}
               {dedTotal > 0 && <div className="flex justify-between text-sm"><span className="opacity-70">Deductions</span><b className="text-emerald-300">− {rs(dedTotal)}</b></div>}
               <div className="flex items-center justify-between gap-3 text-sm">
                 <span className="opacity-70">Discount now (Rs){(b.discount ?? 0) > 0 && <span className="text-[11px]"> · Rs {(b.discount ?? 0).toLocaleString()} already given</span>}</span>

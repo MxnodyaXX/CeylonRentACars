@@ -91,7 +91,7 @@ serve(async (req) => {
   const s = sent as { token: string; path: string; expires_at: string; reference: string };
   const c = contact as { phone: string; name: string };
   const first = String(c.name ?? "").trim().split(/\s+/)[0] || "there";
-  const msg = `Ceylon Rent A Cars: Hi ${first}, please review your booking agreement ${s.reference}: ${SITE}${s.path} — open it until ${lk(s.expires_at)}. ` +
+  const msg = `Ceylon Rent A Cars: Hi ${first}, please review your booking agreement ${s.reference}: ${SITE}${s.path} - open it until ${lk(s.expires_at)}. ` +
     `You'll confirm with a one-time SMS code. Never share the code with anyone.`;
   const r = await text(agreementId, c.phone, msg, "eagreementLink", "link");
   return json({ ok: r.ok, reference: s.reference, expires_at: s.expires_at, error: r.ok ? null : "The SMS gateway didn't accept it — try again, or send it by WhatsApp." });

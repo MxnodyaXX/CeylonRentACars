@@ -8,6 +8,7 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { staffCaller, unauthorized } from "../_shared/staff.ts";
+import { gsmSafe } from "../_shared/gsm.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -38,7 +39,7 @@ serve(async (req) => {
   try {
     const body = await req.json();
     to = String(body.to ?? "").trim();
-    message = String(body.message ?? "").trim();
+    message = gsmSafe(String(body.message ?? "")).trim();
     category = String(body.category ?? "");
     role = String(body.role ?? "");
     relatedId = String(body.relatedId ?? "");

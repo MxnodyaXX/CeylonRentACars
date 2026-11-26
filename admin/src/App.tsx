@@ -45,7 +45,9 @@ import Agreements from './pages/Agreements';
 import PaymentChecks from './pages/PaymentChecks';
 import SmsLog from './pages/SmsLog';
 import ChangeLog from './pages/ChangeLog';
+import SmsTemplates from './pages/SmsTemplates';
 import { useOwnerAmounts } from './lib/ownerMoney';
+import { loadSmsTemplates } from './lib/smsTemplates';
 
 export default function App() {
   const currentUser = useAuthStore((s) => s.currentUser);
@@ -69,7 +71,8 @@ export default function App() {
     if (!currentUser || currentUser.mustChangePassword) return;
     loadAll();
     useOwnerAmounts.getState().load();
-    const cleanup = setupRealtime(() => { loadAll(); useOwnerAmounts.getState().load(); });
+    loadSmsTemplates();   // the SMS wording changed on Settings → SMS templates
+    const cleanup = setupRealtime(() => { loadAll(); useOwnerAmounts.getState().load(); loadSmsTemplates(); });
     return () => { cleanup?.(); };
   }, [currentUser?.id, currentUser?.mustChangePassword]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -144,7 +147,8 @@ export default function App() {
           <Route path="/whatsapp-setup" element={allow('/whatsapp-setup', <WhatsAppSetup />)} />
           <Route path="/messages"      element={allow('/messages', <Messages />)} />
           <Route path="/sms-log"       element={allow('/sms-log', <SmsLog />)} />
-          <Route path="/changes"       element={allow('/changes', <ChangeLog />)} />
+          <Route path="/sms-templates" element={allow('/sms-templates', <SmsTemplates />)} />
+          <Route path="/changes"      element={allow('/changes', <ChangeLog />)} />
           <Route path="/expenses"      element={allow('/expenses', <Expenses />)} />
           <Route path="/drivers"       element={allow('/drivers', <Drivers />)} />
           <Route path="/handovers"     element={allow('/handovers', <Handovers />)} />

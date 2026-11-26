@@ -24,6 +24,7 @@ const groups: { title: string; links: Link[] }[] = [
     { to: '/inquiries',     icon: MessageSquare,   label: 'Inquiries'   },
     { to: '/messages',      icon: MessageCircle,   label: 'Messages'    },
     { to: '/sms-log',       icon: MessageSquareText, label: 'SMS log'   },
+    { to: '/sms-templates', icon: MessageSquareText, label: 'SMS templates' },
     { to: '/agreements',    icon: FileSignature,   label: 'e-Agreements' },
     { to: '/handovers',     icon: Truck,           label: 'Handovers'   },
     { to: '/breakdowns',    icon: Siren,           label: 'Breakdowns'  },

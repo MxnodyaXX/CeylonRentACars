@@ -401,6 +401,8 @@ export interface VehicleRecovery {
 }
 
 export type ChargeKind = 'Traffic fine' | 'Toll' | 'Parking' | 'Damage' | 'Fuel' | 'Late return' | 'Cleaning' | 'Other'
+  /** a company driver took the car to the customer or brought it back (airport, hotel…) — passed on to the driver, not the owner */
+  | 'Driver'
   /** money off the bill (negative amount) — e.g. the customer paid for new tyres for the car */
   | 'Deduction';
 /**
@@ -478,6 +480,14 @@ export interface ExtraCharge {
    *  and the "owes back" line for what this booking's payout couldn't cover */
   ownerAdjustmentId?: string;
   ownerOwedId?: string;
+  /** a 'Driver' charge: who drove, which trip, what the driver gets (may differ from the charge), and when they were paid */
+  driverId?: string;
+  driverName?: string;
+  driverTrip?: 'delivery' | 'collection';
+  driverPay?: number;
+  driverPaidOn?: string;      // yyyy-MM-dd
+  driverPaidMethod?: string;
+  driverPaidBy?: string;
 }
 
 export interface RentalAgreement {
@@ -862,6 +872,8 @@ export interface AppState {
   /** Returns the charge id (pass id to create it with a known one) */
   addCharge: (id: string, c: Omit<ExtraCharge, 'id' | 'at' | 'status'> & { id?: string }) => string | undefined;
   waiveCharge: (id: string, chargeId: string, by: string) => void;
+  /** a driver fee paid to the driver (or, with no method, marked unpaid again) */
+  setDriverPaid: (id: string, chargeId: string, paid: { on: string; method: string } | null, by: string) => void;
   recordHandover: (id: string, kind: 'pickup' | 'return', list: HandoverChecklist, location?: string) => void;
   /** Add / reverse a payout adjustment (owner offset) — the commission and owner totals follow */
   adjustOwnerPayout: (bookingId: string, a: Omit<PayoutAdjustment, 'id' | 'at'> & { id?: string }) => string | null;
