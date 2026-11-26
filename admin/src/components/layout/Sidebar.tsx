@@ -3,7 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { Siren,
   LayoutDashboard, Car, CalendarDays, MessageSquare,
   Percent, Users, Receipt, UserCheck, Bell, Settings, ShieldCheck, Truck, Contact, HandCoins, CreditCard, AlertTriangle, Globe,
-  ChevronsLeft, ChevronDown, Landmark, BookOpen, MessageCircle, Smartphone, MessageSquareHeart, MessageSquareText, Handshake, FileSignature, BadgeCheck, Undo2, LucideIcon,
+  ChevronsLeft, ChevronDown, Landmark, BookOpen, MessageCircle, Smartphone, MessageSquareHeart, MessageSquareText, Handshake, FileSignature, BadgeCheck, Undo2, Bug, LucideIcon,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useStore } from '../../store/useStore';
@@ -52,6 +52,7 @@ const groups: { title: string; links: Link[] }[] = [
     { to: '/feedback',      icon: MessageSquareHeart, label: 'Feedback' },
     { to: '/permissions',   icon: ShieldCheck,     label: 'Permissions' },
     { to: '/changes',       icon: Undo2,           label: 'Undo changes' },
+    { to: '/errors',        icon: Bug,             label: 'App errors' },
   ] },
 ];
 

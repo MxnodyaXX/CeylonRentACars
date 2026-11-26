@@ -32,6 +32,7 @@ import { METER_LABEL, kmWithMeter, meterOf } from '../lib/tripKm';
 import { SHOP_PAID_METHOD, bookingCredit } from '../lib/credit';
 import { withoutOlder } from '../lib/recordsFrom';
 import { depositHeld, openingPayments } from '../lib/bookingRecord';
+import { reportError } from '../lib/errorReport';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const now = () => new Date().toISOString();
@@ -90,6 +91,7 @@ let lastDbError = { msg: '', at: 0 };
 export function reportDbError(err: unknown, what = 'Failed to save changes to the database.') {
   const msg = (err as { message?: string })?.message ?? String(err);
   console.error('[db]', msg, err);
+  reportError(err, 'database', what || undefined);
   if (msg === lastDbError.msg && Date.now() - lastDbError.at < 4000) return;
   lastDbError = { msg, at: Date.now() };
   const missingColumn = /column .* does not exist|could not find the .* column|schema cache/i.test(msg);

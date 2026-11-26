@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import ErrorBoundary from './components/ui/ErrorBoundary';
+import AppErrors from './pages/AppErrors';
 import { useAuthStore } from './store/useAuthStore';
 import { useStore } from './store/useStore';
 import { setupRealtime } from './lib/realtime';
@@ -58,6 +60,7 @@ export default function App() {
   const loaded      = useStore((s) => s.loaded);
   const [minDone, setMinDone] = useState(false);
   useOwnerAmounts((s) => s.show);   // routes follow the owner portal switch
+  const { pathname } = useLocation();
 
   useEffect(() => {
     initAuth();   // restore the saved Supabase session (if any)
@@ -132,6 +135,8 @@ export default function App() {
     <div className="flex min-h-screen bg-bg">
       <Sidebar />
       <main className="flex-1 min-w-0 md:ml-[var(--sidebar-w)] md:transition-[margin-left] md:duration-300 md:ease-[cubic-bezier(.16,1,.3,1)] p-4 md:p-6 overflow-auto pb-28 md:pb-6">
+        {/* a page that breaks shows the crash screen; the sidebar and other pages keep working */}
+        <ErrorBoundary resetKey={pathname}>
         <Routes>
           {/* Who may open which page: src/lib/access.ts (the database enforces the same rules) */}
           <Route path="/"              element={<Dashboard />}     />
@@ -148,6 +153,7 @@ export default function App() {
           <Route path="/messages"      element={allow('/messages', <Messages />)} />
           <Route path="/sms-log"       element={allow('/sms-log', <SmsLog />)} />
           <Route path="/sms-templates" element={allow('/sms-templates', <SmsTemplates />)} />
+          <Route path="/errors"       element={allow('/errors', <AppErrors />)} />
           <Route path="/changes"      element={allow('/changes', <ChangeLog />)} />
           <Route path="/expenses"      element={allow('/expenses', <Expenses />)} />
           <Route path="/drivers"       element={allow('/drivers', <Drivers />)} />
@@ -173,6 +179,7 @@ export default function App() {
           <Route path="/payment-checks" element={allow('/payment-checks', <PaymentChecks />)} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </ErrorBoundary>
       </main>
     </div>
     </>
