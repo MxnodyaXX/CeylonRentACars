@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import ErrorBoundary from './components/ui/ErrorBoundary';
+import TestCopyBar from './components/layout/TestCopyBar';
 import AppErrors from './pages/AppErrors';
 import { useAuthStore } from './store/useAuthStore';
 import { useStore } from './store/useStore';
@@ -132,6 +133,7 @@ export default function App() {
   return (
     <>
     <Toaster />
+    <TestCopyBar />
     <div className="flex min-h-screen bg-bg">
       <Sidebar />
       <main className="flex-1 min-w-0 md:ml-[var(--sidebar-w)] md:transition-[margin-left] md:duration-300 md:ease-[cubic-bezier(.16,1,.3,1)] p-4 md:p-6 overflow-auto pb-28 md:pb-6">

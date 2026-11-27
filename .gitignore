@@ -7,3 +7,8 @@ dist
 Assets/*.psd
 Assets/20-4Size.png
 Assets/debug.log
+
+# compiled copies of the admin's config — Vite would use a stale vite.config.js before vite.config.ts
+admin/vite.config.js
+admin/vite.config.d.ts
+*.tsbuildinfo
