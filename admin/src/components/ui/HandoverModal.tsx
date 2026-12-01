@@ -6,7 +6,7 @@ import { shareSummary } from '../../lib/ownerTerms';
 import { useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { toast } from '../../store/useToast';
-import { CHECK_ITEMS, FUEL_LEVELS, depositHeld, monthlyRentUsed, priceBreakdown, rs, uploadBookingFile } from '../../lib/bookingRecord';
+import { CHECK_ITEMS, FUEL_LEVELS, depositHeld, monthlyRentUsed, priceBreakdown, rentBasis, rs, uploadBookingFile } from '../../lib/bookingRecord';
 import { tripKmFor, useBreakdownStore } from '../../store/useBreakdownStore';
 import { SwapReadingsFix } from '../breakdowns/SwapPanel';
 import UsagePhases from '../breakdowns/UsagePhases';
@@ -206,6 +206,12 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   const exchangedDays = (b.exchanges ?? []).reduce((s, e) => s + e.fromDays, 0);
   const early = daily && usedDays < b.totalDays && usedDays >= Math.max(1, exchangedDays);
   const late = daily && usedDays > b.totalDays;
+  // returned on time: the days charged can still be set by hand — e.g. agreed with the customer as 20 days
+  // when the booked dates and times give 19 (opened with "Charge a different number of days")
+  const onTime = daily && !early && !late;
+  const [onTimeEdit, setOnTimeEdit] = useState(false);
+  /** the rent is being worked out here: an early / late return, or an on-time one opened by hand */
+  const rentEdit = early || late || (onTime && onTimeEdit);
   // how the rent ends up: 'auto' = early: the days used / late: + the extra days · 'full' = the booked price ·
   // 'rate' = a custom daily rate × the days used · 'total' = a custom amount for the whole trip
   // 'days' = charge for a number of days you enter × the day rate
@@ -219,8 +225,8 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   // the km allowance is for the days the customer is charged for: a recovery or an early / late return charged by the
   // days used gets that many days' km; keeping the full booking price keeps the booked days' km
   const kmDays = recover ? Math.max(1, rentalDays(b.startDate, at.slice(0, 10), b.startTime, at.slice(11, 16), b.waiveExtraDay))
-    : (early || late) && rentOpt !== 'full' ? billDays : b.totalDays;
-  const noFreeKm = !recover && (early || late) && rentOpt === 'days' && !daysWithKm;
+    : rentEdit && rentOpt !== 'full' ? billDays : b.totalDays;
+  const noFreeKm = !recover && rentEdit && rentOpt === 'days' && !daysWithKm;
   const includedKm = noFreeKm ? 0 : (vehicle?.includedKmPerDay ?? 100) * (kmDays || 1);
   const extraKm = driven !== undefined ? Math.max(0, driven - includedKm) : 0;
   // km given free on top of the included km (agreed with the customer) — only the rest is charged
@@ -265,9 +271,21 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   const usedValue = early ? (part > 0 || savedPart > 0 ? rentFor(usedDays, dayRate, part) : Math.round((b.totalAmount * usedDays) / b.totalDays)) : bookedRent;
   const earlyCut = early && chargeUsedOnly && canPay ? bookedRent - usedValue : 0;
   const lateCharge = late && chargeLate && canPay ? (usedDays - b.totalDays) * dayRate : 0;
-  const customRent = (early || late) && canPay
+  // a booking made at a fixed total (e.g. Rs 140,000 for the trip): charging a different number of days asks whether
+  // the agreed total stays (only the days — and their free km — change) or the total changes too ('' = not chosen yet)
+  // (any booking whose rent isn't simply days × a daily rate: saved as an agreed total, or an older booking with its price typed in —
+  // the same rule that shows "Agreed price for N days" on the bill)
+  const fixedTotal = b.priceMode === 'total' || rentBasis(b, vehicle).label.startsWith('Agreed price');
+  const [daysTotal, setDaysTotal] = useState<'' | 'keep' | 'change'>('');
+  const [daysTotalIn, setDaysTotalIn] = useState('');
+  const daysByRate = chargeDays > 0 ? rentFor(chargeDays, dayRate, part) : 0;
+  const daysRent = !fixedTotal ? daysByRate
+    : daysTotal === 'keep' ? (chargeDays > 0 ? bookedRent : 0)
+    : daysTotal === 'change' ? Math.round(Number(daysTotalIn) || daysByRate)
+    : 0;
+  const customRent = rentEdit && canPay
     ? rentOpt === 'rate' ? Math.round((Number(customRate) || 0) * usedDays) : rentOpt === 'total' ? Math.round(Number(customTotal) || 0)
-      : rentOpt === 'days' ? (chargeDays > 0 ? rentFor(chargeDays, dayRate, part) : 0) : null
+      : rentOpt === 'days' ? daysRent : null
     : null;
   const customAdj = customRent !== null && customRent > 0 ? customRent - b.totalAmount : 0;
   // the part-day change counts unless a custom rent replaces the whole rent
@@ -406,15 +424,18 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
           changes: [`Company commission: ${shareWorking(shareB, shareBase) ?? 'none'} = Rs ${companyCut.toLocaleString('en-LK')} (was ${shareWorking({ ...b, totalDays: shareDays }, shareBase) ?? 'as booked'})`],
         });
       }
-      if ((rentOpt === 'rate' || rentOpt === 'total' || rentOpt === 'days') && (early || late) && canPay) {
-        if (!customRent || customRent <= 0) return setError(rentOpt === 'rate' ? 'Enter the daily rate to charge.' : rentOpt === 'days' ? 'Enter the number of days to charge.' : 'Enter the amount for the whole trip.');
+      if ((rentOpt === 'rate' || rentOpt === 'total' || rentOpt === 'days') && rentEdit && canPay) {
+        if (rentOpt === 'days' && fixedTotal && chargeDays > 0 && !daysTotal) return setError(`This booking has a fixed total (${rs(b.totalAmount)}). Choose whether it stays the same for ${chargeDays} days or changes.`);
+        if (!customRent || customRent <= 0) return setError(rentOpt === 'rate' ? 'Enter the daily rate to charge.' : rentOpt === 'days' ? (fixedTotal && daysTotal === 'change' ? 'Enter the new total.' : 'Enter the number of days to charge.') : 'Enter the amount for the whole trip.');
         editBooking(b.id, {
           endDate: at.slice(0, 10), endTime: at.slice(11, 16), totalDays: billDays, totalAmount: customRent,
           priceMode: rentOpt === 'rate' ? 'perDay' : rentOpt === 'days' ? (b.priceMode ?? 'standard') : 'total', standardRate: b.standardRate ?? vehicle?.dailyRent,
           ...(partEditable ? { partDayAmount: rentOpt === 'days' ? part : 0 } : {}),
         }, {
-          by, changes: [`Returned ${early ? 'early' : 'late'}: ${usedDays} day${usedDays === 1 ? '' : 's'} used (${b.totalDays} booked)`,
-            `Price Rs ${b.totalAmount.toLocaleString('en-LK')} → Rs ${customRent.toLocaleString('en-LK')} (${rentOpt === 'rate' ? `${usedDays} × Rs ${(Number(customRate) || 0).toLocaleString('en-LK')} agreed daily rate` : rentOpt === 'days' ? `charged for ${chargeDays} day${chargeDays === 1 ? '' : 's'} × Rs ${dayRate.toLocaleString('en-LK')}` : 'agreed amount for the trip'})`],
+          by, changes: [early || late ? `Returned ${early ? 'early' : 'late'}: ${usedDays} day${usedDays === 1 ? '' : 's'} used (${b.totalDays} booked)` : `Returned on time: ${usedDays} day${usedDays === 1 ? '' : 's'} by the dates — days charged set at the return`,
+            rentOpt === 'days' && fixedTotal && daysTotal === 'keep'
+              ? `Days ${b.totalDays} → ${chargeDays}; the agreed total stays Rs ${b.totalAmount.toLocaleString('en-LK')}`
+              : `Price Rs ${b.totalAmount.toLocaleString('en-LK')} → Rs ${customRent.toLocaleString('en-LK')} (${rentOpt === 'rate' ? `${usedDays} × Rs ${(Number(customRate) || 0).toLocaleString('en-LK')} agreed daily rate` : rentOpt === 'days' ? (fixedTotal ? `${chargeDays} days, new agreed total` : `charged for ${chargeDays} day${chargeDays === 1 ? '' : 's'} × Rs ${dayRate.toLocaleString('en-LK')}`) : 'agreed amount for the trip'})`],
           reason: 'Price agreed at the return',
         });
       }
@@ -759,11 +780,20 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
             )}
 
             {/* returned early / late */}
-            {canPay && (early || late) && (
-              <div className={`rounded-xl p-3 space-y-2.5 ${early ? 'bg-sky-50 text-sky-900' : 'bg-amber-50 text-amber-900'}`}>
-                <p className="text-sm font-semibold">
+            {canPay && onTime && !onTimeEdit && (
+              <div className="rounded-xl bg-emerald-50 text-emerald-900 px-3 py-2 text-sm flex flex-wrap items-center justify-between gap-2">
+                <span><b>Returned on time</b> — {usedDays} day{usedDays === 1 ? '' : 's'} × {rs(dayRate)} = {rs(bookedRent)}</span>
+                <button type="button" onClick={() => { setOnTimeEdit(true); setRentOpt('days'); setChargeDaysIn(String(usedDays)); }}
+                        className="rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100">Charge a different number of days</button>
+              </div>
+            )}
+            {canPay && rentEdit && (
+              <div className={`rounded-xl p-3 space-y-2.5 ${early ? 'bg-sky-50 text-sky-900' : late ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-900'}`}>
+                <p className="text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
                   {early ? `Returned ${b.totalDays - usedDays} day${b.totalDays - usedDays === 1 ? '' : 's'} early — ${usedDays} of ${b.totalDays} days used`
-                         : `Returned ${usedDays - b.totalDays} day${usedDays - b.totalDays === 1 ? '' : 's'} late — ${usedDays} days used, ${b.totalDays} booked`}
+                    : late ? `Returned ${usedDays - b.totalDays} day${usedDays - b.totalDays === 1 ? '' : 's'} late — ${usedDays} days used, ${b.totalDays} booked`
+                    : `Returned on time — ${usedDays} day${usedDays === 1 ? '' : 's'} by the dates. Charge:`}
+                  {onTime && <button type="button" onClick={() => { setOnTimeEdit(false); setRentOpt('auto'); setChargeDaysIn(''); }} className="text-xs font-normal underline">Keep as booked</button>}
                 </p>
                 {/* booked period vs the return time, so it's clear where the days come from */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -780,15 +810,28 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                 </div>
                 <div className="flex flex-col gap-1.5 text-sm">
                   <label className="flex items-center gap-2"><input type="radio" checked={rentOpt === 'auto'} onChange={() => setRentOpt('auto')} />
-                    {early ? <>Charge the days used: {part > 0 ? partDayText(usedDays, dayRate, part) : <>{usedDays} × {rs(dayRate)}</>} = <b>{rs(usedValue)}</b></>
+                    {onTime ? <>As booked: {usedDays} × {rs(dayRate)} = <b>{rs(bookedRent)}</b></> : early ? <>Charge the days used: {part > 0 ? partDayText(usedDays, dayRate, part) : <>{usedDays} × {rs(dayRate)}</>} = <b>{rs(usedValue)}</b></>
                            : <>Charge the extra days: {usedDays - b.totalDays} × {rs(dayRate)} = <b>{rs((usedDays - b.totalDays) * dayRate)}</b> (total {rs(b.totalAmount + (usedDays - b.totalDays) * dayRate)})</>}</label>
-                  <label className="flex items-center gap-2"><input type="radio" checked={rentOpt === 'full'} onChange={() => setRentOpt('full')} />
-                    {early ? <>Keep the full booking price ({rs(bookedRent)})</> : <>Don't charge the extra days — keep {rs(bookedRent)}</>}</label>
+                  {!onTime && <label className="flex items-center gap-2"><input type="radio" checked={rentOpt === 'full'} onChange={() => setRentOpt('full')} />
+                    {early ? <>Keep the full booking price ({rs(bookedRent)})</> : <>Don't charge the extra days — keep {rs(bookedRent)}</>}</label>}
                   <label className="flex flex-wrap items-center gap-2"><input type="radio" checked={rentOpt === 'days'} onChange={() => setRentOpt('days')} />
                     Charge for
                     <input className="input !py-1 !w-20" type="number" min={1} step={1} placeholder={String(usedDays)} value={chargeDaysIn}
                            onFocus={() => setRentOpt('days')} onChange={(e) => { setRentOpt('days'); setChargeDaysIn(e.target.value); }} />
-                    days × {rs(dayRate)}{part > 0 && <> (one a part day {rs(part)})</>}{rentOpt === 'days' && chargeDays > 0 && <> = <b>{rs(rentFor(chargeDays, dayRate, part))}</b></>}</label>
+                    {fixedTotal ? <>days</> : <>days × {rs(dayRate)}{part > 0 && <> (one a part day {rs(part)})</>}{rentOpt === 'days' && chargeDays > 0 && <> = <b>{rs(daysByRate)}</b></>}</>}</label>
+                  {rentOpt === 'days' && fixedTotal && chargeDays > 0 && (
+                    <div className={`ml-6 rounded-lg p-2.5 space-y-1.5 text-sm ${daysTotal ? 'bg-white/70' : 'bg-white ring-2 ring-amber-300'}`}>
+                      <p className="text-xs font-semibold">This booking has a fixed total of {rs(b.totalAmount)} for {b.totalDays} days. For {chargeDays} days:</p>
+                      <label className="flex items-start gap-2"><input type="radio" className="mt-1" checked={daysTotal === 'keep'} onChange={() => setDaysTotal('keep')} />
+                        <span>Keep the agreed total — <b>{rs(bookedRent)}</b> <span className="opacity-75">(only the days change, to {chargeDays}{daysWithKm ? `, with ${chargeDays} days' free km` : ''})</span></span></label>
+                      <label className="flex flex-wrap items-center gap-2"><input type="radio" checked={daysTotal === 'change'} onChange={() => { setDaysTotal('change'); if (!daysTotalIn) setDaysTotalIn(String(daysByRate)); }} />
+                        Change the total to Rs
+                        <input className="input !py-1 !w-32" type="number" min={0} value={daysTotal === 'change' ? daysTotalIn : ''} placeholder={String(daysByRate)}
+                               onFocus={() => { setDaysTotal('change'); if (!daysTotalIn) setDaysTotalIn(String(daysByRate)); }} onChange={(e) => { setDaysTotal('change'); setDaysTotalIn(e.target.value); }} />
+                        <span className="text-xs opacity-75">({chargeDays} × {rs(dayRate)} = {rs(daysByRate)})</span></label>
+                      {!daysTotal && <p className="text-xs font-semibold text-amber-800">Choose one before completing.</p>}
+                    </div>
+                  )}
                   {rentOpt === 'days' && (
                     <div className="flex flex-wrap gap-x-4 gap-y-1 pl-6 text-sm">
                       <label className="flex items-center gap-1.5"><input type="radio" checked={daysWithKm} onChange={() => setDaysWithKm(true)} />
@@ -807,7 +850,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                     <input className="input !py-1 !w-32" type="number" min={0} placeholder={String(b.totalAmount)} value={customTotal}
                            onFocus={() => setRentOpt('total')} onChange={(e) => { setRentOpt('total'); setCustomTotal(e.target.value); }} />
                     {rentOpt === 'total' && Number(customTotal) > 0 && <span className="text-xs opacity-80">({usedDays} days · {rs(Math.round(Number(customTotal) / usedDays))}/day)</span>}</label>
-                  {customRent !== null && customRent > 0 && (
+                  {customRent !== null && customRent > 0 && customAdj !== 0 && (
                     <p className="text-xs font-semibold">Rent {rs(b.totalAmount)} → {rs(customRent)} ({customAdj >= 0 ? '+' : '−'} {rs(Math.abs(customAdj))})</p>
                   )}
                 </div>
@@ -895,7 +938,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
               {partChange !== 0 && <div className="flex justify-between gap-3 py-0.5"><span className="text-navy-600">{part > 0 ? `Part day — one day charged ${rs(part)} instead of ${rs(dayRate)}` : 'Part day removed — full rate for every day'}</span><span className={partChange < 0 ? 'text-red-600' : 'text-navy-800'}>{partChange < 0 ? `− ${rs(-partChange)}` : rs(partChange)}</span></div>}
               {earlyCut > 0 && <div className="flex justify-between gap-3 py-0.5"><span className="text-navy-600">Returned early — {b.totalDays - usedDays} unused day{b.totalDays - usedDays === 1 ? '' : 's'} not charged</span><span className="text-red-600">− {rs(earlyCut)}</span></div>}
               {lateCharge > 0 && <div className="flex justify-between gap-3 py-0.5"><span className="text-navy-600">Late return — {usedDays - b.totalDays} extra day{usedDays - b.totalDays === 1 ? '' : 's'}</span><span className="text-navy-800">{rs(lateCharge)}</span></div>}
-              {customAdj !== 0 && <div className="flex justify-between gap-3 py-0.5"><span className="text-navy-600">Price agreed at the return — {rentOpt === 'rate' ? `${usedDays} days × ${rs(Number(customRate) || 0)}` : rentOpt === 'days' ? `charged for ${chargeDays} days × ${rs(dayRate)}` : `${rs(customRent ?? 0)} for the trip`}</span><span className={customAdj < 0 ? 'text-red-600' : 'text-navy-800'}>{customAdj < 0 ? `− ${rs(-customAdj)}` : rs(customAdj)}</span></div>}
+              {customAdj !== 0 && <div className="flex justify-between gap-3 py-0.5"><span className="text-navy-600">Price agreed at the return — {rentOpt === 'rate' ? `${usedDays} days × ${rs(Number(customRate) || 0)}` : rentOpt === 'days' ? (fixedTotal ? `${chargeDays} days, new total ${rs(customRent ?? 0)}` : `charged for ${chargeDays} days × ${rs(dayRate)}`) : `${rs(customRent ?? 0)} for the trip`}</span><span className={customAdj < 0 ? 'text-red-600' : 'text-navy-800'}>{customAdj < 0 ? `− ${rs(-customAdj)}` : rs(customAdj)}</span></div>}
               <div className="flex justify-between gap-3 py-0.5 border-t border-navy-50 mt-1"><span className="text-navy-500">Bill</span><b>{rs(price.bill + partChange - earlyCut + lateCharge + rentChange + customAdj)}</b></div>
               <div className="flex justify-between gap-3 py-0.5"><span className="text-navy-500">Already paid</span><span className="text-emerald-700">{rs(price.paid)}</span></div>
             </div>}
@@ -1026,7 +1069,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                 </div>
                 {kmMode === 'amount' ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
-                    <div className="text-sm text-navy-500">Extra km<p className="text-sm font-semibold text-navy-800 mt-1">{extraKm.toLocaleString()} km</p></div>
+                    <div className="text-sm text-navy-500">Extra km<p className="text-sm font-semibold text-navy-800 mt-1">{extraKm.toLocaleString()} km</p>{driven !== undefined && <p className="text-[11px] text-navy-400 leading-tight mt-0.5">{driven.toLocaleString()} driven − {includedKm.toLocaleString()} free{noFreeKm ? ' (none on this trip)' : ` (${kmDays} day${kmDays === 1 ? '' : 's'} × ${(vehicle?.includedKmPerDay ?? 100).toLocaleString()})`}</p>}</div>
                     <label className="text-sm text-navy-500">Amount for the km (Rs)
                       <input className="input !py-1.5 mt-1" type="number" min="0" step={500} placeholder={String(Math.round(extraKm * rate))} value={kmAmountIn} onChange={(e) => setKmAmountIn(e.target.value)} autoFocus />
                     </label>
@@ -1036,7 +1079,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                   </div>
                 ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
-                  <div className="text-sm text-navy-500">Extra km<p className="text-sm font-semibold text-navy-800 mt-1">{extraKm.toLocaleString()} km</p></div>
+                  <div className="text-sm text-navy-500">Extra km<p className="text-sm font-semibold text-navy-800 mt-1">{extraKm.toLocaleString()} km</p>{driven !== undefined && <p className="text-[11px] text-navy-400 leading-tight mt-0.5">{driven.toLocaleString()} driven − {includedKm.toLocaleString()} free{noFreeKm ? ' (none on this trip)' : ` (${kmDays} day${kmDays === 1 ? '' : 's'} × ${(vehicle?.includedKmPerDay ?? 100).toLocaleString()})`}</p>}</div>
                   <label className="text-sm text-navy-500">Free km
                     <input className="input !py-1.5 mt-1" type="number" min="0" step={50} placeholder="0" value={freeKmIn} onChange={(e) => setFreeKmIn(e.target.value)} />
                   </label>

@@ -55,6 +55,12 @@ export const JOBS: JobInfo[] = [
                 'canViewExpenses', 'canAddExpenses', 'canViewCustomers', 'canViewOwners', 'canVerifyPayments'],
   },
   {
+    key: 'customer', label: 'Bookings & Customer Care', person: "Dinithi's assistant",
+    summary: 'WhatsApp and phone inquiries, quotes, bookings and their documents, e-Agreements and asking for the advance. Reports payments to Finance — does not record money.',
+    abilities: ['canBook', 'canViewInquiries', 'canViewIncomplete', 'canSendAgreements', 'canRequestAdvance', 'canViewCustomers',
+                'canViewFeedback', 'canViewOwners', 'canViewDrivers', 'canAddExpenses'],
+  },
+  {
     key: 'fleet', label: 'Fleet Operations & Maintenance', person: 'Thisaga',
     summary: 'Preparing, delivering and collecting cars (odometer, fuel, condition), maintenance and breakdown assistance. No money or prices.',
     abilities: ['canViewHandovers', 'canChangeStatus', 'canEditVehicle', 'canManageBreakdowns', 'canAddExpenses'],

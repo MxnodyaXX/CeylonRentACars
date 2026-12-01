@@ -66,6 +66,10 @@ export const SMS_TEMPLATES: SmsTemplateInfo[] = [
   { key: 'pickupReminder', group: 'Customer', label: 'Pickup reminder', used: true,
     when: 'Every morning, for trips starting tomorrow', vars: [V.name, V.vehicle, V.start, { key: 'place', label: 'Pickup place', sample: 'Colombo' }],
     text: `Dear {name},\nYour vehicle is ready for pickup.\n\nVehicle: {vehicle}\nDate: {start}[\nPlace: {place}]\n\nWe look forward to serving you.\n${SIGN}` },
+  { key: 'rentalCompleted', group: 'Customer', label: 'Rental completed', used: true,
+    when: 'When a rental is completed (the car came back, or the booking is marked Completed)',
+    vars: [V.name, V.vehicle, V.balance, { key: 'link', label: 'Feedback link', sample: 'ceylonrentacars.lk/feedback' }],
+    text: `Dear {name},\nYour rental is complete. Thank you for choosing us.\n\nVehicle: {vehicle}[\nBalance due: {balance}][\n\nTell us how it went: {link}]\n\n${SIGN}` },
   { key: 'returnReminder', group: 'Customer', label: 'Return reminder', used: true,
     when: 'Every morning, for trips ending tomorrow', vars: [V.name, V.vehicle, V.end],
     text: `Dear {name},\nA friendly reminder to return your vehicle on time.\n\nVehicle: {vehicle}\nReturn date: {end}\n\nThank you,\n${SIGN}` },
@@ -247,6 +251,9 @@ export const smsTemplates = {
   paymentReminder: (name: string, balance: number) => smsText('paymentReminder', { name, balance: rs(balance) }),
   pickupReminder: (name: string, vehicle: string, start: string, location?: string) => smsText('pickupReminder', { name, vehicle, start, place: location }),
   vehicleHandedOver: (name: string, vehicle: string) => smsText('vehicleHandedOver', { name, vehicle }),
+  /** balance 0 = paid in full (the Balance due line is left out) */
+  rentalCompleted: (name: string, vehicle: string, balance: number, link = 'ceylonrentacars.lk/feedback') =>
+    smsText('rentalCompleted', { name, vehicle, balance: balance > 0 ? rs(balance) : '', link }),
   returnReminder: (name: string, vehicle: string, end: string) => smsText('returnReminder', { name, vehicle, end }),
   overdueReturn: (name: string, vehicle: string, end: string) => smsText('overdueReturn', { name, vehicle, end }),
   extraCharge: (name: string, reason: string, amount: number) => smsText('extraCharge', { name, reason, amount: rs(amount) }),

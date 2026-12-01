@@ -136,7 +136,7 @@ const BOOKING_EXT: [keyof Booking, string][] = [
   ['companyShareType', 'company_share_type'], ['companyShareValue', 'company_share_value'], ['companyShareMin', 'company_share_min'],
   ['companyKmRate', 'company_km_rate'], ['companyKmKm', 'company_km_km'], ['companyKmCharge', 'company_km_charge'],
   ['priceMode', 'price_mode'], ['standardRate', 'standard_rate'], ['partDayAmount', 'part_day_amount'],
-  ['personal', 'personal'],
+  ['personal', 'personal'], ['paymentReports', 'payment_reports'],
 ]
 function bookingExtRow(u: Partial<Booking>) {
   const row: Record<string, unknown> = {}
@@ -268,6 +268,8 @@ function bFromDb(r: Record<string, unknown>): Booking {
     internalNotes: (r.internal_notes as string) ?? undefined,
     personal: (r.personal as boolean) || undefined,
     enteredByOwner: (r.entered_by_owner as string) ?? undefined,
+    createdBy: (r.created_by as string) ?? undefined,
+    paymentReports: Array.isArray(r.payment_reports) ? (r.payment_reports as Booking['paymentReports']) : undefined,
   }
 }
 

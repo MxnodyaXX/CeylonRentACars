@@ -297,6 +297,31 @@ export interface Booking {
   personal?: boolean;
   /** the owner who entered this booking themselves (their own customer — they see the full details) (security/30) */
   enteredByOwner?: string;
+  /** who took the booking — the login that created it, stamped by the database (security/38) */
+  createdBy?: string;
+  /** "the customer says they paid": reported by the team, recorded (or turned down) by Finance (security/38) */
+  paymentReports?: PaymentReport[];
+}
+
+/**
+ * A payment the customer says they made, reported by someone who doesn't record money (e.g. Bookings &
+ * Customer Care). It waits on Payment checks until Finance records it as a payment or marks it not received.
+ */
+export interface PaymentReport {
+  id: string;
+  at: string;               // ISO, when it was reported
+  by: string;
+  kind: 'Advance' | 'Payment';
+  amount: number;
+  method: string;           // Cash / Bank transfer / Card / Online
+  reference?: string;       // bank reference, slip no.…
+  note?: string;
+  status: 'reported' | 'recorded' | 'rejected';
+  handledBy?: string;
+  handledAt?: string;
+  handledNote?: string;
+  /** the payment it became in the payment log */
+  paymentId?: string;
 }
 
 export type PaymentKind = 'Payment' | 'Advance' | 'Refund' | 'Deposit received' | 'Deposit returned';
@@ -874,6 +899,10 @@ export interface AppState {
   waiveCharge: (id: string, chargeId: string, by: string) => void;
   /** a driver fee paid to the driver (or, with no method, marked unpaid again) */
   setDriverPaid: (id: string, chargeId: string, paid: { on: string; method: string } | null, by: string) => void;
+  /** "the customer says they paid" — for Finance to record (Payment checks) */
+  reportPayment: (id: string, r: Pick<PaymentReport, 'kind' | 'amount' | 'method' | 'reference' | 'note'>, by: string) => void;
+  /** Finance: record a reported payment in the payment log (into an account), or mark it not received */
+  handlePaymentReport: (id: string, reportId: string, outcome: { record: { amount: number; method: string; receiptNo?: string; accountId?: string } } | { reject: string }, by: string) => string | null;
   recordHandover: (id: string, kind: 'pickup' | 'return', list: HandoverChecklist, location?: string) => void;
   /** Add / reverse a payout adjustment (owner offset) — the commission and owner totals follow */
   adjustOwnerPayout: (bookingId: string, a: Omit<PayoutAdjustment, 'id' | 'at'> & { id?: string }) => string | null;

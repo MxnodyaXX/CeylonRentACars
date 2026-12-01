@@ -35,14 +35,17 @@ serve(async (req) => {
   if (!(await staffCaller(req))) return unauthorized(corsHeaders);
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
-  let to = "", message = "", category = "", role = "", relatedId = "";
+  let to = "", message = "", category = "", role = "", relatedId = "", skip = "";
   try {
     const body = await req.json();
-    to = String(body.to ?? "").trim();
+    to = String(body.to ?? "").trim().slice(0, 30);
     message = gsmSafe(String(body.message ?? "")).trim();
     category = String(body.category ?? "");
     role = String(body.role ?? "");
     relatedId = String(body.relatedId ?? "");
+    // the admin app decided NOT to send it (customer opted out, no valid number, quiet hours):
+    // it is only written to the SMS log with the reason, so staff can see it — never sent
+    skip = String(body.skip ?? "").trim().slice(0, 200);
   } catch {
     return json({ error: "Invalid JSON body" }, 400);
   }
@@ -61,6 +64,11 @@ serve(async (req) => {
       });
     } catch (_) { /* swallow */ }
   };
+
+  if (skip) {
+    await log("skipped", null, null, skip);
+    return json({ ok: false, skipped: true, reason: skip }, 200);
+  }
 
   // ── Paused in admin Settings? (app_settings 'sms' → enabled: false) ──
   // Checked here so every sender — the admin app and the scheduled reminders — stops.

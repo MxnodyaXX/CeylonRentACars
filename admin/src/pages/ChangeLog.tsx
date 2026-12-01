@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ChevronDown, History, Loader2, RefreshCw, Search, Undo2 } from 'lucide-react';
+import { AlertTriangle, CalendarDays, History, Loader2, RefreshCw, RotateCcw, Search, Undo2, Users } from 'lucide-react';
 import Header from '../components/layout/Header';
 import Select from '../components/ui/Select';
 import Modal from '../components/ui/Modal';
@@ -8,6 +8,10 @@ import { supabase, supabaseEnabled } from '../lib/supabase';
 import { useStore } from '../store/useStore';
 import { toast } from '../store/useToast';
 import { PERIODS, periodRange } from './SmsLog';
+import { bookingNo } from '../lib/bookingRecord';
+import { describeGroup, groupChanges, type ChangeGroup } from '../lib/changeStory';
+import { demoChanges } from '../lib/demoChanges';
+import ActionCard, { Avatar } from '../components/changes/ActionCard';
 
 /*
  * Undo changes (admin only). The database writes down every change to the main tables — who, when, and what each
@@ -101,6 +105,12 @@ export default function ChangeLog() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const bookings = useStore((s) => s.bookings);
+  const vehicles = useStore((s) => s.vehicles);
+  const groups = useMemo(() => groupChanges(rows), [rows]);
+  // a whole action being undone (its changes newest first)
+  const [confirmAll, setConfirmAll] = useState<ChangeGroup | null>(null);
   const [people, setPeople] = useState<string[]>([]);
 
   const [q, setQ] = useState('');
@@ -133,9 +143,15 @@ export default function ChangeLog() {
     return x as T;
   }, [period, from, to, who, table, query]);
 
+  const [problem, setProblem] = useState('');
   const load = useCallback(async () => {
-    if (!supabaseEnabled) { setLoading(false); return; }
-    setLoading(true);
+    if (!supabaseEnabled) {
+      const st = useStore.getState();
+      const demo = demoChanges(st.bookings, st.vehicles);
+      setRows(demo); setPeople([...new Set(demo.map((r) => r.by_name ?? '').filter(Boolean))].sort()); setLoading(false);
+      return;
+    }
+    setLoading(true); setProblem('');
     try {
       const { data, error } = await filtered(supabase.from('change_log').select('*')).order('id', { ascending: false }).range(0, PAGE);
       if (error) throw error;
@@ -144,7 +160,9 @@ export default function ChangeLog() {
       setPeople((p) => [...new Set([...p, ...got.map((r) => r.by_name ?? '').filter(Boolean)])].sort());
     } catch (e) {
       const m = (e as Error).message;
-      toast.error('Undo changes', /change_log/.test(m) ? 'The change log isn’t set up yet — run 33_change_undo.sql in Supabase.' : m);
+      setProblem(/change_log|does not exist|schema cache/i.test(m)
+        ? 'The change log isn’t set up on the database yet, so nothing is being recorded. Run admin/supabase/security/33_change_undo.sql in the Supabase SQL Editor — from then on every change is listed here.'
+        : /permission|denied|not allowed/i.test(m) ? `Only an admin can read the change log (${m}).` : m);
     } finally { setLoading(false); }
   }, [filtered]);
   useEffect(() => { load(); }, [load]);
@@ -161,6 +179,7 @@ export default function ChangeLog() {
 
   const undo = async (force: boolean) => {
     if (!confirm) return;
+    if (!supabaseEnabled) { toast.info('Demo', 'Undo works on the live database.'); setConfirm(null); return; }
     setBusy(true);
     try {
       const { data, error } = await supabase.rpc('undo_change', { p_id: confirm.id, p_force: force });
@@ -175,27 +194,94 @@ export default function ChangeLog() {
     } finally { setBusy(false); }
   };
 
+  const undoAll = async () => {
+    if (!confirmAll) return;
+    if (!supabaseEnabled) { toast.info('Demo', 'Undo works on the live database.'); setConfirmAll(null); return; }
+    const todo = confirmAll.rows.filter((x) => !x.undone_at);   // newest first
+    setBusy(true);
+    let done = 0;
+    try {
+      for (const r of todo) {
+        const { data, error } = await supabase.rpc('undo_change', { p_id: r.id, p_force: false });
+        if (error) throw error;
+        const res = data as { ok: boolean; conflict?: string };
+        if (!res.ok) {
+          toast.warning('Stopped part-way', `${done} of ${todo.length} undone. ${res.conflict ?? 'The record was changed again since.'} Open the action and undo the rest one by one.`);
+          break;
+        }
+        done++;
+      }
+      if (done === todo.length) toast.success('Undone', `All ${done} change${done === 1 ? '' : 's'} put back.`);
+      setConfirmAll(null);
+      await Promise.all([load(), loadAll()]);
+    } catch (e) {
+      toast.error('Not undone', `${done ? `${done} undone, then: ` : ''}${(e as Error).message}`);
+    } finally { setBusy(false); }
+  };
+
+  /** the record in words: a booking by its number, customer and car */
+  const recordName = (r: ChangeRow) => {
+    if (r.table_name === 'bookings') {
+      const b = bookings.find((x) => x.id === r.row_key);
+      if (b) { const v = vehicles.find((x) => x.id === b.vehicleId); return `${bookingNo(b)} · ${b.customerName}${v ? ` · ${v.vehicleNumber}` : ''}`; }
+    }
+    return r.label ?? r.row_key;
+  };
+
   const recordLink = (r: ChangeRow) => {
-    const name = <><b className="text-navy-800">{tableLabel(r.table_name).toLowerCase()}</b> {r.label ? <>“{r.label}”</> : null} <span className="text-navy-400">{r.row_key}</span></>;
+    const name = <><b className="text-navy-800">{tableLabel(r.table_name).toLowerCase()}</b> <span className="text-navy-700">{recordName(r)}</span></>;
     if (r.op !== 'DELETE' && r.table_name === 'bookings') return <Link to={`/bookings/${r.row_key}`} className="hover:underline" onClick={(e) => e.stopPropagation()}>{name}</Link>;
     if (r.op !== 'DELETE' && r.table_name === 'inquiries') return <Link to={`/inquiries/${r.row_key}`} className="hover:underline" onClick={(e) => e.stopPropagation()}>{name}</Link>;
     return <span>{name}</span>;
   };
 
-  if (!supabaseEnabled) return <div><Header title="Undo changes" /><p className="card text-sm text-navy-500">Needs the live database — not available in demo mode.</p></div>;
-
   // a booking's History isn't rolled back (the database adds an "Undid …" line instead)
   const keepsHistory = confirm?.table_name === 'bookings' && confirm.op === 'UPDATE';
   const cDiff = confirm ? diffOf(confirm).filter((x) => !(keepsHistory && x.key === 'activity')) : [];
 
+  // the actions, by day (newest first)
+  const days = (() => {
+    const out: { day: string; groups: ChangeGroup[] }[] = [];
+    groups.forEach((g) => {
+      const d = new Date(g.first.at).toLocaleDateString('en-CA');
+      const last = out[out.length - 1];
+      if (last?.day === d) last.groups.push(g); else out.push({ day: d, groups: [g] });
+    });
+    return out;
+  })();
+  const dayTitle = (d: string) => {
+    const today = new Date().toLocaleDateString('en-CA'), y = new Date(Date.now() - 864e5).toLocaleDateString('en-CA');
+    const long = new Date(`${d}T00:00`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    return d === today ? `Today · ${long}` : d === y ? `Yesterday · ${long}` : long;
+  };
+  const whoCount = new Map<string, number>();
+  groups.forEach((g) => { const n = g.first.by_name ?? 'Someone'; whoCount.set(n, (whoCount.get(n) ?? 0) + 1); });
+  const busiest = [...whoCount.entries()].sort((x, y) => y[1] - x[1]);
+  const records = new Set(rows.map((r) => `${r.table_name}:${r.row_key}`)).size;
+  const undoneCount = groups.filter((g) => g.rows.every((x) => x.undone_at)).length;
+  const recordTo = (r: ChangeRow) => (r.table_name === 'bookings' ? `/bookings/${r.row_key}` : r.table_name === 'inquiries' ? `/inquiries/${r.row_key}`
+    : r.table_name === 'vehicles' ? `/vehicles?open=${encodeURIComponent(r.row_key)}` : r.table_name === 'owners' ? `/owners?open=${encodeURIComponent(r.row_key)}` : undefined);
+
   return (
     <div>
-      <Header title="Undo changes" subtitle="Every change made in the system — who made it and what it was before. Put any one of them back." />
+      <Header title="Undo changes" subtitle="Everything done in the system — who did it, what changed, and a way to put it back" />
 
-      <div className="card !p-3 mb-4 flex flex-wrap items-center gap-2">
+      {!supabaseEnabled && <p className="mb-4 rounded-xl bg-sky-50 border border-sky-100 px-3 py-2 text-xs text-sky-900">Demo: sample changes on the demo bookings. The live admin shows the real change log.</p>}
+
+      {/* the period at a glance */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+        <div className="card !p-4"><p className="text-xs text-navy-400 flex items-center gap-1"><History size={13} /> Actions</p><p className="text-2xl font-bold text-navy-900 tabular-nums">{groups.length}</p><p className="text-[11px] text-navy-400">{rows.length} saved changes{more ? '+' : ''}</p></div>
+        <div className="card !p-4"><p className="text-xs text-navy-400 flex items-center gap-1"><CalendarDays size={13} /> Records touched</p><p className="text-2xl font-bold text-navy-900 tabular-nums">{records}</p><p className="text-[11px] text-navy-400">bookings, cars, owners…</p></div>
+        <div className="card !p-4"><p className="text-xs text-navy-400 flex items-center gap-1"><Users size={13} /> Who</p>
+          <div className="mt-1 flex items-center">{busiest.slice(0, 5).map(([n]) => <span key={n} className="-ml-1.5 first:ml-0" title={n}><Avatar name={n} size="w-7 h-7 text-[10px]" /></span>)}</div>
+          <p className="text-[11px] text-navy-400 mt-1 truncate">{busiest.slice(0, 3).map(([n, c]) => `${n} ${c}`).join(' · ') || '—'}</p></div>
+        <div className="card !p-4"><p className="text-xs text-navy-400 flex items-center gap-1"><RotateCcw size={13} /> Undone</p><p className="text-2xl font-bold text-navy-900 tabular-nums">{undoneCount}</p><p className="text-[11px] text-navy-400">actions put back</p></div>
+      </div>
+
+      <div className="card !p-3 mb-5 flex flex-wrap items-center gap-2">
         <label className="relative flex-1 min-w-[200px]">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-navy-300" />
-          <input className="input !pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Booking no., customer, vehicle number…" />
+          <input className="input !pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Customer, vehicle number…" />
         </label>
         <Select className="w-40" value={period} onChange={setPeriod} options={PERIODS} />
         {period === 'custom' && (
@@ -210,55 +296,65 @@ export default function ChangeLog() {
         <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold bg-white border border-navy-100 text-navy-700"><RefreshCw size={14} /> Refresh</button>
       </div>
 
-      <section className="card !p-0 overflow-hidden">
-        {loading ? <p className="p-6 text-sm text-navy-400 flex items-center gap-2"><Loader2 size={15} className="animate-spin" /> Loading…</p>
-          : rows.length === 0 ? (
-            <div className="p-10 text-center">
-              <History size={28} className="mx-auto text-navy-200 mb-2" />
-              <p className="text-sm text-navy-500">No changes match these filters.</p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-navy-50">
-              {rows.map((r) => {
-                const isOpen = open === r.id;
-                const d = diffOf(r);
-                const fields = d.map((x) => x.field);
-                return (
-                  <li key={r.id} className={r.undone_at ? 'bg-navy-50/40' : ''}>
-                    <div className="p-3 sm:p-4 flex gap-3 items-start">
-                      <button type="button" onClick={() => setOpen(isOpen ? null : r.id)} className="min-w-0 flex-1 text-left">
-                        <p className="text-sm text-navy-600">
-                          <b className="text-navy-900">{r.by_name ?? 'Someone'}</b> {r.undo_of ? 'undid a change on' : VERB[r.op]} {recordLink(r)}
-                        </p>
-                        <p className="text-xs text-navy-400 mt-0.5 truncate">
-                          {when(r.at)}{r.op === 'UPDATE' && fields.length ? ` · ${fields.join(', ')}` : ''}
-                        </p>
-                        {r.undone_at && <p className="text-[11px] font-semibold text-amber-700 mt-0.5">Undone by {r.undone_by} · {when(r.undone_at)}</p>}
-                      </button>
-                      {!r.undone_at && (
-                        <button type="button" onClick={() => { setConfirm(r); setConflict(null); }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-navy-100 text-navy-700 hover:border-red-200 hover:text-red-700 flex-shrink-0">
-                          <Undo2 size={13} /> Undo
-                        </button>
-                      )}
-                      <button type="button" aria-label="Details" onClick={() => setOpen(isOpen ? null : r.id)} className="mt-1 flex-shrink-0">
-                        <ChevronDown size={15} className={`text-navy-300 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-                      </button>
-                    </div>
-                    {isOpen && <div className="px-3 sm:px-4 pb-4 -mt-1"><DiffTable op={r.op} diff={d} /></div>}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        {more && !loading && (
-          <div className="p-3 border-t border-navy-50 text-center">
-            <button type="button" onClick={loadMore} disabled={loadingMore} className="px-4 py-2 rounded-xl text-sm font-semibold bg-white border border-navy-100 text-navy-700 disabled:opacity-50">
-              {loadingMore ? 'Loading…' : `Show ${PAGE} more`}
-            </button>
+      {loading ? <p className="card text-sm text-navy-400 flex items-center gap-2"><Loader2 size={15} className="animate-spin" /> Loading…</p>
+        : problem ? (
+          <div className="card border border-amber-200 bg-amber-50/60 flex gap-3 items-start">
+            <AlertTriangle size={20} className="text-amber-600 flex-shrink-0 mt-0.5" />
+            <div><p className="font-semibold text-amber-900">Undo changes can't show anything yet</p><p className="text-sm text-amber-900/90 mt-1">{problem}</p></div>
+          </div>
+        ) : groups.length === 0 ? (
+          <div className="card p-10 text-center">
+            <History size={28} className="mx-auto text-navy-200 mb-2" />
+            <p className="text-sm font-semibold text-navy-700">No changes in this period</p>
+            <p className="text-xs text-navy-400 mt-1">Try a longer period, or clear the person / record filters.</p>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {days.map((d) => (
+              <section key={d.day}>
+                <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-navy-400">
+                  {dayTitle(d.day)} <span className="rounded-full bg-navy-100 px-2 py-px text-[10px] text-navy-600 normal-case tracking-normal">{d.groups.length} action{d.groups.length === 1 ? '' : 's'}</span>
+                </h2>
+                {/* a timeline: the person on the left, the action on the right */}
+                <ol className="relative space-y-3 before:absolute before:left-[17px] before:top-2 before:bottom-2 before:w-px before:bg-navy-100">
+                  {d.groups.map((g) => (
+                    <li key={g.key} className="relative flex gap-3">
+                      <Avatar name={g.first.by_name ?? 'Someone'} />
+                      <div className="min-w-0 flex-1">
+                        <ActionCard g={g} recordName={recordName} recordTo={recordTo}
+                          onUndo={() => (g.rows.filter((x) => !x.undone_at).length > 1 ? setConfirmAll(g) : (setConfirm(g.rows.find((x) => !x.undone_at)!), setConflict(null)))}
+                          onUndoOne={(x) => { setConfirm(x); setConflict(null); }} />
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            ))}
+            {more && (
+              <div className="text-center">
+                <button type="button" onClick={loadMore} disabled={loadingMore} className="px-4 py-2 rounded-xl text-sm font-semibold bg-white border border-navy-100 text-navy-700 disabled:opacity-50">
+                  {loadingMore ? 'Loading…' : 'Show older changes'}
+                </button>
+              </div>
+            )}
           </div>
         )}
-      </section>
+
+      <Modal open={!!confirmAll} onClose={() => { if (!busy) setConfirmAll(null); }} title="Undo this whole action?" width="max-w-xl">
+        {confirmAll && (
+          <div className="space-y-3 text-sm">
+            <p className="text-navy-600">{confirmAll.first.by_name ?? 'Someone'} saved {confirmAll.rows.length} changes to {recordLink(confirmAll.first)} together. Undoing puts all of them back, newest first:</p>
+            <ul className="rounded-xl border border-navy-100 p-3 space-y-1 max-h-64 overflow-y-auto">
+              {describeGroup(confirmAll, 30).map((l, i) => <li key={i} className="text-xs text-navy-700">• {l}</li>)}
+            </ul>
+            <p className="text-xs text-navy-400">If one of them was changed again later, it stops there and tells you. A booking's History stays, with a line saying what was undone. Money already paid out or SMS already sent can't be called back.</p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" className="btn-secondary" disabled={busy} onClick={() => setConfirmAll(null)}>Cancel</button>
+              <button type="button" className="btn-primary" disabled={busy} onClick={undoAll}>{busy ? 'Undoing…' : `Undo all ${confirmAll.rows.filter((x) => !x.undone_at).length}`}</button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal open={!!confirm} onClose={() => { if (!busy) { setConfirm(null); setConflict(null); } }} title="Undo this change?" width="max-w-xl">
         {confirm && (
@@ -290,7 +386,7 @@ export default function ChangeLog() {
 }
 
 /** Before → after, field by field. In the undo dialog it reads as now → back to. */
-function DiffTable({ op, diff, undo }: { op: ChangeRow['op']; diff: Diff[]; undo?: boolean }) {
+export function DiffTable({ op, diff, undo }: { op: ChangeRow['op']; diff: Diff[]; undo?: boolean }) {
   if (!diff.length) return <p className="text-xs text-navy-400">No details.</p>;
   if (op !== 'UPDATE') {
     return (

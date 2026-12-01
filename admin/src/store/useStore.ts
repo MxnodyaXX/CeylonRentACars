@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { AppState, Vehicle, Owner, Booking, Inquiry, Expense, Driver, Notification, Commission, VehicleHandover, Customer, ProcessDraft, ActivityEntry, PaymentEntry, PaymentKind, ExtraCharge, VehicleExchange, HandoverChecklist, PayoutAdjustment } from '../types';
+import { AppState, Vehicle, Owner, Booking, Inquiry, Expense, Driver, Notification, Commission, VehicleHandover, Customer, ProcessDraft, ActivityEntry, PaymentEntry, PaymentKind, ExtraCharge, VehicleExchange, HandoverChecklist, PayoutAdjustment, PaymentReport } from '../types';
 import { sampleData } from '../data/sampleData';
 import { supabaseEnabled } from '../lib/supabase';
 import { db, dbFetchAll } from '../lib/db';
@@ -29,7 +29,7 @@ function notifyListingError(message: string) {
 import { useAuthStore } from './useAuthStore';
 import cab1234Img from '../data/CAB-1234.png';
 import { METER_LABEL, kmWithMeter, meterOf } from '../lib/tripKm';
-import { SHOP_PAID_METHOD, bookingCredit } from '../lib/credit';
+import { SHOP_PAID_METHOD, bookingCredit, bookingDue } from '../lib/credit';
 import { withoutOlder } from '../lib/recordsFrom';
 import { depositHeld, openingPayments } from '../lib/bookingRecord';
 import { reportError } from '../lib/errorReport';
@@ -111,6 +111,35 @@ const sync = (fn: () => PromiseLike<unknown>) => {
     Promise.resolve(fn()).then(ok).catch((err) => reportDbError(err, ''));
   }
 };
+
+/*
+ * "Rental completed" text to the customer, whichever way the booking is completed (Complete rental form,
+ * Edit booking → Completed, Handovers page). Sent a few seconds later, so a payment taken in the same save is
+ * already in the balance. Not for a recovered car, a trip that ended over a week ago (tidying up old
+ * records mustn't text old customers), or a booking already texted (its History says so).
+ */
+export const COMPLETED_TEXT_NOTE = 'Rental completed text sent to the customer';
+const completedTexted = new Set<string>();
+export function shouldTextCompleted(b: Booking, today = new Date()): boolean {
+  if (b.status !== 'Completed' || b.checklists?.return?.recovery) return false;
+  if ((b.activity ?? []).some((a) => a.text.startsWith(COMPLETED_TEXT_NOTE))) return false;
+  const weekAgo = new Date(today.getTime() - 7 * 864e5).toLocaleDateString('en-CA');
+  return (b.endDate ?? '') >= weekAgo || (b.returnAt ?? '').slice(0, 10) >= weekAgo;
+}
+function textRentalCompleted(id: string) {
+  if (completedTexted.has(id)) return;
+  completedTexted.add(id);
+  setTimeout(() => {
+    const st = useStore.getState();
+    const b = st.bookings.find((x) => x.id === id);
+    if (!b || !shouldTextCompleted(b)) return;
+    const v = st.vehicles.find((x) => x.id === b.vehicleId);
+    const optIn = st.customers.find((c) => c.phone === b.customerPhone)?.smsOptIn;
+    void sendSms(b.customerPhone, smsTemplates.rentalCompleted(b.customerName, v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : 'your vehicle', bookingDue(b)),
+      { category: 'rentalCompleted', role: 'customer', relatedId: id, optIn, transactional: true })
+      .then((ok) => { if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: COMPLETED_TEXT_NOTE }); });
+  }, 4000);
+}
 
 export const useStore = create<AppState>()(
   persist(
@@ -346,7 +375,8 @@ export const useStore = create<AppState>()(
 
         // money taken with the booking goes into the payment log as dated entries (advance, payment, deposit)
         const by0 = useAuthStore.getState().currentUser?.name ?? 'Staff';
-        const newBooking: Booking = { ...b, id, referralFee, createdAt: now(), payments: [...(b.payments ?? []), ...openingPayments(b, by0, now())], ...enteredByMe() };
+        // createdBy is shown here at once; the database stamps the real one from the login (security/38)
+        const newBooking: Booking = { ...b, id, referralFee, createdAt: now(), createdBy: by0, payments: [...(b.payments ?? []), ...openingPayments(b, by0, now())], ...enteredByMe() };
         const vehicleUpdates = {
           status: keepMaintenance(b.vehicleId, 'Reserved'),
           revenue: (vehicle?.revenue ?? 0) + b.totalAmount,
@@ -458,6 +488,7 @@ export const useStore = create<AppState>()(
         set((s) => ({ bookings: s.bookings.map((b) => (b.id === id ? { ...b, ...updates } : b)) }));
         sync(() => db.updateBooking(id, updates));
         toast.success('Booking updated', 'Changes have been saved.');
+        if (updates.status === 'Completed' && prev?.status !== 'Completed') textRentalCompleted(id);
 
         // Payment-received receipt to the customer when the paid amount increases.
         if (prev && updates.paidAmount !== undefined && updates.paidAmount > prev.paidAmount) {
@@ -502,6 +533,7 @@ export const useStore = create<AppState>()(
           sync(() => db.updateVehicle(booking.vehicleId, { status: afterComplete }));
         }
         toast.success('Rental completed', `${booking.customerName}'s booking is closed and the vehicle is available.`);
+        if (booking.status !== 'Completed') textRentalCompleted(id);
       },
 
       markReferralPaid: (bookingId, paid) => {
@@ -990,6 +1022,7 @@ export const useStore = create<AppState>()(
         const entry: ActivityEntry = { at: new Date().toISOString(), by: meta.by, type: meta.type ?? 'Edited', text: `${meta.changes.join('; ')}${meta.reason ? ` — ${meta.reason}` : ''}` };
         const changes: Partial<Booking> = { ...updates, notes: [updates.notes ?? prev.notes, audit].filter(Boolean).join('\n'), activity: [...(prev.activity ?? []), entry] };
         const next: Booking = { ...prev, ...changes };
+        if (updates.status === 'Completed' && prev.status !== 'Completed') textRentalCompleted(id);
 
         const live = (b: Booking) => b.status !== 'Cancelled';
         const comm = mainCommission(s.commissions, prev);
@@ -1300,6 +1333,39 @@ export const useStore = create<AppState>()(
         get().refreshPayout(id);
       },
 
+      reportPayment: (id, r, by) => {
+        const b = get().bookings.find((x) => x.id === id);
+        if (!b || !(r.amount > 0)) return;
+        const report: PaymentReport = { ...r, id: uid(), at: now(), by, status: 'reported', amount: Math.round(r.amount) };
+        get().logBookingActivity(id, { by, type: 'Payment', text: `${by} reported: the customer says they paid Rs ${report.amount.toLocaleString()} (${r.kind.toLowerCase()}, ${r.method}${r.reference ? `, ref ${r.reference}` : ''}) — waiting for Finance to record it` },
+          { paymentReports: [...(b.paymentReports ?? []), report] });
+        toast.success('Sent to Finance', `Rs ${report.amount.toLocaleString()} — Finance records it once they see the money (Payment checks).`);
+      },
+
+      handlePaymentReport: (id, reportId, outcome, by) => {
+        const b = get().bookings.find((x) => x.id === id);
+        const r = b?.paymentReports?.find((x) => x.id === reportId);
+        if (!b || !r) return 'Report not found.';
+        if (r.status !== 'reported') return 'This report was already handled.';
+        if ('reject' in outcome) {
+          if (!outcome.reject.trim()) return 'Say why (e.g. not in the bank yet, wrong amount).';
+          get().logBookingActivity(id, { by, type: 'Payment', text: `Reported payment of Rs ${r.amount.toLocaleString()} (by ${r.by}) not recorded: ${outcome.reject.trim()}` }, {
+            paymentReports: (b.paymentReports ?? []).map((x) => (x.id === reportId ? { ...x, status: 'rejected' as const, handledBy: by, handledAt: now(), handledNote: outcome.reject.trim() } : x)),
+          });
+          return null;
+        }
+        const p = outcome.record;
+        if (!(p.amount > 0)) return 'Enter the amount received.';
+        const paymentId = get().recordPayment(id, { kind: r.kind, amount: Math.round(p.amount), method: p.method, receiptNo: p.receiptNo?.trim() || r.reference, by,
+          note: `Reported by ${r.by}${r.note ? ` — ${r.note}` : ''}`, ...(p.accountId ? { accountId: p.accountId } : {}) });
+        if (!paymentId) return 'The payment was not recorded.';
+        const fresh = get().bookings.find((x) => x.id === id)!;
+        get().logBookingActivity(id, { by, type: 'Payment', text: `Reported payment of Rs ${r.amount.toLocaleString()} (by ${r.by}) checked and recorded${Math.round(p.amount) !== r.amount ? ` as Rs ${Math.round(p.amount).toLocaleString()}` : ''}` }, {
+          paymentReports: (fresh.paymentReports ?? []).map((x) => (x.id === reportId ? { ...x, status: 'recorded' as const, handledBy: by, handledAt: now(), paymentId } : x)),
+        });
+        return null;
+      },
+
       setDriverPaid: (id, chargeId, paid, by) => {
         const b = get().bookings.find((x) => x.id === id);
         const c = b?.charges?.find((x) => x.id === chargeId);
@@ -1522,6 +1588,7 @@ export const useStore = create<AppState>()(
         sync(() => db.updateVehicle(b.vehicleId, vehicleUpdates));
         if (list.recovery) toast.warning('Vehicle recovered', `${b.customerName}'s rental is closed as Recovered.`);
         else toast.success(kind === 'pickup' ? 'Rental started' : 'Rental completed', `${b.customerName}: ${text.toLowerCase()}.`);
+        if (kind === 'return' && !list.recovery && b.status !== 'Completed') textRentalCompleted(id);
       },
 
       // Settle a customer's credit due — what is still owed on it has been collected: it goes into the

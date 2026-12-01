@@ -1,5 +1,6 @@
 import { supabase, supabaseEnabled } from './supabase';
 import { smsPaused } from './appSettings';
+import { toast } from '../store/useToast';
 
 /** Phone that receives internal admin/staff alerts (set VITE_ADMIN_PHONE in .env). */
 export const ADMIN_PHONE = (import.meta.env.VITE_ADMIN_PHONE as string | undefined) ?? '';
@@ -34,40 +35,37 @@ function inQuietHours(d = new Date()): boolean {
 }
 
 /** Send one SMS via the `send-sms` Edge Function. Resolves false (never throws) on
- *  any failure so callers can fire-and-forget without breaking the main flow. */
+ *  any failure so callers can fire-and-forget without breaking the main flow.
+ *  A text that is NOT sent (paused, customer opted out, no valid number, quiet hours) is still written
+ *  to the SMS log with the reason, and staff are told when a customer's text didn't go out. */
 export async function sendSms(to: string, message: string, opts: SmsOptions = {}): Promise<boolean> {
   if (!supabaseEnabled) {
     console.warn('[sms] skipped — Supabase not configured');
     return false;
   }
-  // Paused in Settings → SMS sending (the send-sms function enforces this too)
-  if (await smsPaused()) {
-    console.warn('[sms] skipped — SMS sending is paused in Settings:', opts.category ?? '');
-    return false;
-  }
-  if (opts.optIn === false) {
-    console.warn('[sms] skipped — recipient opted out:', to);
-    return false;
-  }
-  if (opts.transactional === false && inQuietHours()) {
-    console.warn('[sms] skipped — quiet hours (non-transactional):', to);
-    return false;
-  }
   const phone = normalizeLkPhone(to);
-  if (!phone) {
-    console.warn('[sms] skipped — invalid phone:', to);
-    return false;
-  }
+  // why the app itself won't send it (the send-sms function also stops texts while paused, and logs that)
+  const skip = opts.optIn === false ? 'customer chose not to get SMS (Customers → SMS off)'
+    : !phone ? `no valid mobile number (${(to ?? '').trim() || 'empty'})`
+    : opts.transactional === false && inQuietHours() ? 'quiet hours (9 PM – 8 AM) — not a time-critical text'
+    : '';
+  const paused = !skip && await smsPaused();
+  const tell = (why: string) => {
+    if (opts.role === 'customer') toast.warning('SMS not sent to the customer', `${why}${opts.category ? ` · ${opts.category}` : ''}`);
+  };
   try {
     const { data, error } = await supabase.functions.invoke('send-sms', {
-      body: { to: phone, message, category: opts.category, role: opts.role, relatedId: opts.relatedId },
+      body: { to: phone ?? ((to ?? '').replace(/[^\d+]/g, '').slice(0, 20) || '-'), message, category: opts.category, role: opts.role, relatedId: opts.relatedId, ...(skip ? { skip } : {}) },
     });
-    if (error) { console.error('[sms] invoke error:', error); return false; }
-    const ok = !!(data as { ok?: boolean })?.ok;
-    if (!ok) console.error('[sms] gateway rejected:', data);
-    return ok;
+    if (error) { console.error('[sms] invoke error:', error); tell('the SMS service could not be reached'); return false; }
+    const res = (data ?? {}) as { ok?: boolean; skipped?: boolean; reason?: string };
+    if (skip) { tell(skip); return false; }
+    if (res.skipped) { tell(res.reason === 'sms_paused' || paused ? 'SMS sending is paused in Settings' : res.reason === 'opted_out' ? 'the customer replied STOP' : String(res.reason ?? 'skipped')); return false; }
+    if (!res.ok) { console.error('[sms] gateway rejected:', data); tell('the SMS gateway refused it — see the SMS log'); }
+    return !!res.ok;
   } catch (e) {
     console.error('[sms] failed:', e);
+    tell('the SMS service could not be reached');
     return false;
   }
 }

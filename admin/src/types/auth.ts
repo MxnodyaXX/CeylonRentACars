@@ -1,6 +1,6 @@
 /** admin = Brian / IT (everything) · staff = a team member with a job and abilities · owner = vehicle owner */
 export type UserRole = 'admin' | 'staff' | 'owner';
-export type StaffJob = 'operations' | 'finance' | 'fleet';
+export type StaffJob = 'operations' | 'finance' | 'fleet' | 'customer';
 
 /** What a team member may do — the database checks the same names (security/16_staff_roles.sql) */
 export type StaffAbility =

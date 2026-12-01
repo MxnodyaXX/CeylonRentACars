@@ -37,7 +37,7 @@ const json = (body: unknown, status = 200) =>
 
 const STAFF_DOMAIN = "staff.ceylonrentacars.com";
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
-const JOBS = ["operations", "finance", "fleet"];
+const JOBS = ["operations", "finance", "fleet", "customer"];   // customer = Bookings & Customer Care
 // only true/false abilities named can… are kept
 // deno-lint-ignore no-explicit-any
 const cleanPerms = (p: any) => Object.fromEntries(Object.entries(p ?? {}).filter(([k, v]) => /^can[A-Z]\w+$/.test(k) && typeof v === "boolean"));
@@ -112,7 +112,7 @@ serve(async (req) => {
           const job = String(body.job);
           const name = String(body.name ?? "").trim().slice(0, 80);
           if (!USERNAME_RE.test(username)) return json({ ok: false, error: "Username: 3–32 characters — lowercase letters, numbers, . _ -" }, 400);
-          if (!JOBS.includes(job)) return json({ ok: false, error: "Choose Operations, Finance or Fleet." }, 400);
+          if (!JOBS.includes(job)) return json({ ok: false, error: "Choose a job: Operations, Finance, Bookings & Customer Care or Fleet." }, 400);
           if (name.length < 2) return json({ ok: false, error: "Enter the person's name." }, 400);
           if ((await listAll()).some((u) => String(u.email).toLowerCase() === emailOf(username))) return json({ ok: false, error: "That username is already taken — choose another." }, 409);
           const password = tempPassword();
@@ -148,7 +148,7 @@ serve(async (req) => {
         const target = await ownerLogin(body.id);
         if (!target) return json({ ok: false, error: "Login not found." }, 404);
         if (body.job !== undefined && (target.app_metadata?.role !== "staff" || !JOBS.includes(String(body.job)))) {
-          return json({ ok: false, error: "Choose Operations, Finance or Fleet." }, 400);
+          return json({ ok: false, error: "Choose a job: Operations, Finance, Bookings & Customer Care or Fleet." }, 400);
         }
         // deno-lint-ignore no-explicit-any
         const patch: any = {};

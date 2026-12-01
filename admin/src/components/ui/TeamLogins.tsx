@@ -157,7 +157,7 @@ function NewTeamLogin({ taken, onCreated }: { taken: Set<string>; onCreated: (c:
       </div>
       <div>
         <p className="text-xs font-medium text-navy-500 mb-1.5">Job</p>
-        <div className="grid gap-2 md:grid-cols-3">
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
           {JOBS.map((j) => (
             <button key={j.key} type="button" onClick={() => pickJob(j.key)}
                     className={`rounded-xl border p-3 text-left transition-colors ${job === j.key ? 'border-navy-800 bg-navy-50' : 'border-navy-100 hover:border-navy-300'}`}>
