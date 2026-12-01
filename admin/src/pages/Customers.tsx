@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useOwnerMoney } from '../lib/ownerMoney';
 import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
@@ -45,7 +46,9 @@ export default function Customers() {
   // deleting a customer is an admin correction — team members edit, never delete (history is kept)
   const mayDelete = useAuthStore((s) => s.currentUser?.role !== 'staff');
 
-  const [search,     setSearch]     = useState('');
+  const [qParams] = useSearchParams();
+  const [search,     setSearch]     = useState(qParams.get('q') ?? '');
+  useEffect(() => { const q = qParams.get('q'); if (q) setSearch(q); }, [qParams]);
   const [modal,      setModal]      = useState<'add' | 'edit' | 'delete' | null>(null);
   const [selected,   setSelected]   = useState<Customer | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);

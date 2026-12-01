@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useCustomerPrivacy } from '../lib/ownerPrivacy';
 import { FIXED_LABEL, HIDDEN_AMOUNT, useOwnerMoney } from '../lib/ownerMoney';
 import { companyBookings, companyCommissions } from '../lib/personal';
@@ -163,6 +164,14 @@ export default function Vehicles() {
     resetImageState(v);
     setModal('edit');
   };
+  // a search result opens one car (?open=<id>)
+  const [openParams, setOpenParams] = useSearchParams();
+  useEffect(() => {
+    const id = openParams.get('open');
+    const v = id ? vehicles.find((x) => x.id === id) : undefined;
+    if (v) { openView(v); setOpenParams({}, { replace: true }); }
+  }, [openParams, vehicles]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const openView = (v: Vehicle, allowView = true) => {
     if (!allowView) return;
     setSelected(v);

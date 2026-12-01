@@ -368,7 +368,7 @@ export default function Settings() {
       />
 
       {/* ── Data Management ── */}
-      <section className="mb-10">
+      <section id="set-data" className="mb-10">
         <p className="text-xs font-semibold text-navy-400 uppercase tracking-wider mb-3">Data Management</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {(useAuthStore.getState().currentUser?.role !== 'staff' || useAuthStore.getState().can('canBookCreate')) && <button
@@ -451,13 +451,13 @@ export default function Settings() {
             </Link>
           )}
 
-          {admin && supabaseEnabled && <OlderRecordsCard />}
+          {admin && supabaseEnabled && <div id="set-older-records"><OlderRecordsCard /></div>}
         </div>
       </section>
 
       {/* ── My password (everyone, when logins are on Supabase) ── */}
       {supabaseEnabled && (
-        <section className="mb-10">
+        <section id="set-password" className="mb-10">
           <p className="text-xs font-semibold text-navy-400 uppercase tracking-wider mb-3">My password</p>
           <div className="p-4 bg-white rounded-2xl shadow-card border border-gray-100 max-w-md">
             <ChangePasswordForm compact />
@@ -470,16 +470,16 @@ export default function Settings() {
         <section className="mb-10">
           <p className="text-xs font-semibold text-navy-400 uppercase tracking-wider mb-3">Messaging & security</p>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <SmsSettingCard />
-            <OwnerAmountsCard />
-            <LegacyLoginsCard />
+            <div id="set-sms"><SmsSettingCard /></div>
+            <div id="set-owner-amounts"><OwnerAmountsCard /></div>
+            <div id="set-legacy-logins"><LegacyLoginsCard /></div>
           </div>
         </section>
       )}
 
       {/* ── User Profiles (admin only) ── */}
       {admin && (
-      <section>
+      <section id="set-owner-logins">
         <div className="flex items-center justify-between mb-3">
           <p className="text-xs font-semibold text-navy-400 uppercase tracking-wider">Owner User Profiles</p>
           <span className="text-xs text-navy-400">{withProfile.length} / {owners.length} set up</span>

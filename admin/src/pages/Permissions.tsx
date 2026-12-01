@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuthStore } from '../store/useAuthStore';
 import { useStore } from '../store/useStore';
 import Header from '../components/layout/Header';
@@ -88,7 +89,10 @@ export default function Permissions() {
     setBusy(null);
   };
   const owners = useStore((s) => s.owners);
-  const [tab, setTab] = useState<'team' | 'owners'>('team');
+  const [params] = useSearchParams();
+  const tabParam = params.get('tab') === 'owners' ? 'owners' as const : params.get('tab') === 'team' ? 'team' as const : null;
+  const [tab, setTab] = useState<'team' | 'owners'>(tabParam ?? 'team');
+  useEffect(() => { if (tabParam) setTab(tabParam); }, [tabParam]);
 
   return (
     <div>

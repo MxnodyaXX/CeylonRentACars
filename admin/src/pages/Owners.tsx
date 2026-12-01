@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { companyBookings, companyCommissions } from '../lib/personal';
 import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
@@ -54,6 +55,13 @@ export default function Owners() {
   };
 
   const openView      = (o: Owner) => { setSelected(o); setModal('view'); };
+  // a search result opens one owner (?open=<id>)
+  const [openParams, setOpenParams] = useSearchParams();
+  useEffect(() => {
+    const id = openParams.get('open');
+    const o = id ? owners.find((x) => x.id === id) : undefined;
+    if (o) { openView(o); setOpenParams({}, { replace: true }); }
+  }, [openParams, owners]); // eslint-disable-line react-hooks/exhaustive-deps
   const openEdit      = (o: Owner) => { setSelected(o); setForm({ ...o }); setModal('edit'); };
   const openStatement = (o: Owner) => { setSelected(o); setModal('statement'); };
 

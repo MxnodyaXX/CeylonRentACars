@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { companyBooks } from '../lib/personal';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import {
   AlertTriangle, ArrowDownLeft, ArrowUpRight, Banknote, CheckCircle2, Download, Info, Landmark, Lock, Plus, Printer, Unlock, Wallet,
@@ -78,7 +78,11 @@ export default function CompanyAccounts() {
   const admin = useAuthStore((s) => s.isAdmin());
   const fin = useCompanyFinance();
   const settle = useSettlements();
-  const [tab, setTab] = useState<Tab>('overview');
+  const [params] = useSearchParams();
+  const tabParam = params.get('tab') as Tab | null;
+  const [tab, setTab] = useState<Tab>(tabParam ?? 'overview');
+  // a search result can open a tab (Company accounts → Accounts…)
+  useEffect(() => { if (tabParam) setTab(tabParam); }, [tabParam]);
   const [pk, setPk] = useState<PeriodKey>('month');
   const [custom, setCustom] = useState({ from: iso(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), to: iso(new Date()) });
   const [compare, setCompare] = useState(true);
@@ -520,7 +524,7 @@ function AccountsTab({ admin, bal }: { admin: boolean; bal: ReturnType<typeof ba
 
   return (
     <div className="space-y-5">
-      <section className="card">
+      <section id="set-accounts" className="card">
         <div className="flex items-center justify-between mb-3">
           <p className="section-title">Accounts · balance today</p>
           {admin && <button type="button" className="btn-primary !py-1.5 text-sm inline-flex items-center gap-1" onClick={() => setEdit({ ...blank })}><Plus size={14} /> Add account</button>}
@@ -566,7 +570,7 @@ function AccountsTab({ admin, bal }: { admin: boolean; bal: ReturnType<typeof ba
       </section>
 
       <div className="grid gap-5 lg:grid-cols-2 items-start">
-        <section className="card">
+        <section id="set-transfer" className="card">
           <p className="section-title mb-1">Move money between accounts</p>
           <p className="text-xs text-navy-400 mb-3">e.g. cash banked, or cash taken from the bank.</p>
           <div className="grid gap-2 sm:grid-cols-2">
@@ -587,7 +591,7 @@ function AccountsTab({ admin, bal }: { admin: boolean; bal: ReturnType<typeof ba
           )}
         </section>
 
-        <section className="card space-y-3">
+        <section id="set-finance" className="card space-y-3">
           <p className="section-title">Settings</p>
           <div>
             <p className="text-xs text-navy-500 mb-1">The usual account for each payment method — payments that don't name an account go here.</p>

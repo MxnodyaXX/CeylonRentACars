@@ -60,6 +60,9 @@ const groups: { title: string; links: Link[] }[] = [
 const WIDTH_COLLAPSED = 72;
 const WIDTH_EXPANDED  = 256;
 const STORAGE_KEY     = 'crac-sidebar-expanded';
+/** the same pages, for the search bar (GlobalSearch) */
+export const navGroups = groups;
+
 const GROUPS_KEY      = 'crac-sidebar-groups';
 
 function readOpenGroups(): string[] {

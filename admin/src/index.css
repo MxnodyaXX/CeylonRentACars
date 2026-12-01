@@ -2,6 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
+/* a search result's spot on the page (App.tsx → useScrollToHash) */
+@keyframes search-flash {
+  0%, 60% { box-shadow: 0 0 0 3px rgba(225, 29, 42, 0.55); }
+  100%    { box-shadow: 0 0 0 3px rgba(225, 29, 42, 0); }
+}
+.search-flash { animation: search-flash 2.4s ease-out; border-radius: 1rem; scroll-margin-top: 1.5rem; }
+
 @keyframes fade-up {
   from { opacity: 0; transform: translateY(20px); }
   to   { opacity: 1; transform: translateY(0); }

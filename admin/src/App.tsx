@@ -61,7 +61,24 @@ export default function App() {
   const loaded      = useStore((s) => s.loaded);
   const [minDone, setMinDone] = useState(false);
   useOwnerAmounts((s) => s.show);   // routes follow the owner portal switch
-  const { pathname } = useLocation();
+  const { pathname, hash, search } = useLocation();
+  // a search result's spot (#id): scroll to it once it's on the page, and highlight it
+  useEffect(() => {
+    if (!hash || hash.length < 2) return;
+    const id = decodeURIComponent(hash.slice(1));
+    let tries = 0;
+    const t = setInterval(() => {
+      const el = document.getElementById(id);
+      if (el || ++tries > 25) {
+        clearInterval(t);
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('search-flash'); void el.offsetWidth; el.classList.add('search-flash');
+        setTimeout(() => el.classList.remove('search-flash'), 2600);
+      }
+    }, 120);
+    return () => clearInterval(t);
+  }, [pathname, hash, search]);
 
   useEffect(() => {
     initAuth();   // restore the saved Supabase session (if any)

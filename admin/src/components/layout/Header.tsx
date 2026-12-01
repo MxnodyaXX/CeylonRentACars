@@ -1,5 +1,6 @@
 import { jobLabel } from '../../lib/staffRoles';
-import { Search, SlidersHorizontal, Bell, LogOut } from 'lucide-react';
+import { SlidersHorizontal, Bell, LogOut } from 'lucide-react';
+import GlobalSearch from './GlobalSearch';
 import { useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useNavigate } from 'react-router-dom';
@@ -28,15 +29,8 @@ export default function Header({ title, subtitle }: Props) {
       </div>
 
       <div className="flex items-center gap-2 md:gap-3 flex-shrink-0">
-        {/* Search — desktop only */}
-        <div className="hidden md:flex items-center gap-2 bg-white rounded-xl px-3 py-2 shadow-card border border-navy-100/70 w-52 focus-within:border-navy-700 transition-colors">
-          <Search size={15} className="text-navy-300" />
-          <input
-            type="text"
-            placeholder="Search..."
-            className="bg-transparent text-sm text-navy-700 placeholder-navy-300 outline-none w-full"
-          />
-        </div>
+        {/* Search: settings, pages and records (Ctrl+K) — desktop only */}
+        <div className="hidden md:block"><GlobalSearch /></div>
 
         {/* Filter — desktop only */}
         <button className="hidden md:flex w-9 h-9 bg-white rounded-xl shadow-card items-center justify-center text-navy-400 hover:text-navy-700 transition-colors">
