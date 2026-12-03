@@ -154,7 +154,7 @@ async function sendFinalBill(id: string, opts: { recentOnly?: boolean; force?: b
   const v = st.vehicles.find((x) => x.id === b.vehicleId);
   const p = priceBreakdown(b, v);
   const invoice = supabaseEnabled ? await import('../lib/printInvoice').then((m) => m.invoicePdfLink(b, v)).catch(() => null) : null;
-  const ok = await sendSms(b.customerPhone, smsTemplates.rentalCompleted(b.customerName, carName(b.vehicleId), p.bill, p.paid, p.due, invoice ?? undefined),
+  const ok = await sendSms(b.customerPhone, finalBillText(b, invoice ?? undefined),
     { category: 'rentalCompleted', role: 'customer', relatedId: id, optIn: optInOf(b.customerPhone), transactional: true });
   if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: `${COMPLETED_TEXT_NOTE}: final bill ${rs(p.bill)}${p.due > 0 ? `, balance ${rs(p.due)}` : ', paid in full'}${invoice ? ', with the invoice link' : ''}` });
   return ok;
@@ -166,6 +166,46 @@ function textRentalCompleted(id: string, fromReturn = false) {
   if (completedTexted.has(id)) return;
   completedTexted.add(id);
   setTimeout(() => { void sendFinalBill(id, { recentOnly: !fromReturn }); }, 4000);
+}
+/** the rental is started (pickup form saved): the customer is told, with when the car is due back */
+const startedTexted = new Set<string>();
+function textRentalStarted(id: string, by: string) {
+  if (startedTexted.has(id)) return;
+  startedTexted.add(id);
+  const b = useStore.getState().bookings.find((x) => x.id === id);
+  if (!b) return;
+  void Promise.resolve(sendSms(b.customerPhone, rentalStartedText(b),
+    { category: 'vehicleHandedOver', role: 'customer', relatedId: id, optIn: optInOf(b.customerPhone), transactional: true }))
+    .then((ok) => { if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: `Customer texted that the rental has started (recorded by ${by})` }); });
+}
+/* the customer texts' words — the same for the booking → Messages preview and the send */
+export function rentalStartedText(b: Booking) {
+  const day = new Date(`${b.endDate.slice(0, 10)}T${b.endTime || '00:00'}:00`);
+  const due = Number.isNaN(day.getTime()) ? '' : day.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', ...(b.endTime ? { hour: 'numeric', minute: '2-digit', hour12: true } : {}) });
+  return smsTemplates.vehicleHandedOver(b.customerName, carName(b.vehicleId), due);
+}
+export function returnReceivedText(b: Booking) {
+  const at = b.checklists?.return?.at;
+  const when = at ? new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true }) : 'today';
+  return smsTemplates.returnReceived(b.customerName, carName(b.vehicleId), when);
+}
+export function finalBillText(b: Booking, invoice?: string) {
+  const p = priceBreakdown(b, useStore.getState().vehicles.find((x) => x.id === b.vehicleId));
+  return smsTemplates.rentalCompleted(b.customerName, carName(b.vehicleId), p.bill, p.paid, p.due, invoice);
+}
+/** the booking → Messages → Send: the "rental started" text now (also again) */
+export function textRentalStartedNow(id: string, by: string) {
+  startedTexted.delete(id);
+  textRentalStarted(id, by);
+}
+/** the booking → Messages → Send: the "we received the vehicle, the bill follows" text now (also again) — no alert to Finance */
+export async function textReturnReceivedNow(id: string): Promise<boolean> {
+  const b = useStore.getState().bookings.find((x) => x.id === id);
+  if (!b) return false;
+  const ok = await sendSms(b.customerPhone, returnReceivedText(b),
+    { category: 'returnReceived', role: 'customer', relatedId: id, optIn: optInOf(b.customerPhone), transactional: true });
+  if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: RETURN_TEXT_NOTE });
+  return ok;
 }
 /** the team recorded the return; Finance completes the bill — the customer hears the car is back, Finance is alerted */
 function textReturnReceived(id: string, by: string) {
@@ -1190,8 +1230,20 @@ export const useStore = create<AppState>()(
           const after = { ...b, ...totals } as Booking;
           const balance = Math.max(0, after.totalAmount + (after.extraCharges ?? 0) - (after.discount ?? 0) - after.paidAmount - (after.advanceAmount ?? 0));
           const optIn = get().customers.find((c) => c.phone === b.customerPhone)?.smsOptIn;
-          sendSms(b.customerPhone, smsTemplates.paymentReceived(b.customerName, entry.amount, balance),
+          const text = (link?: string | null) => sendSms(b.customerPhone, smsTemplates.paymentReceived(b.customerName, entry.amount, balance, link ?? undefined),
             { category: 'paymentReceived', role: 'customer', relatedId: id, optIn, transactional: true });
+          // the filled receipt (advance / handover / final) goes with it — made a moment later, so a deposit
+          // taken in the same save is on the handover receipt
+          if (supabaseEnabled && entry.method !== 'Security deposit') {
+            setTimeout(() => {
+              const fresh = get().bookings.find((x) => x.id === id);
+              const v = get().vehicles.find((x) => x.id === fresh?.vehicleId);
+              void import('../lib/paymentReceipts')
+                .then((m) => (fresh ? m.paymentReceiptLink(fresh, v, entry.id) : null))
+                .catch(() => null)
+                .then((link) => text(link));
+            }, 2500);
+          } else void text();
         }
         return entry.id;
       },
@@ -1639,6 +1691,7 @@ export const useStore = create<AppState>()(
         sync(() => db.updateVehicle(b.vehicleId, vehicleUpdates));
         if (list.recovery) toast.warning('Vehicle recovered', `${b.customerName}'s rental is closed as Recovered.`);
         else toast.success(kind === 'pickup' ? 'Rental started' : 'Rental completed', `${b.customerName}: ${text.toLowerCase()}.`);
+        if (kind === 'pickup' && b.status === 'Confirmed') textRentalStarted(id, list.by);
         if (kind === 'return' && !list.recovery && b.status !== 'Completed') {
           if (list.billPending) textReturnReceived(id, list.by); else textRentalCompleted(id, true);
         }

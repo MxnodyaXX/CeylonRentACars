@@ -14,13 +14,14 @@ import SmsSettingCard from '../components/ui/SmsSettingCard';
 import OwnerAmountsCard from '../components/ui/OwnerAmountsCard';
 import LegacyLoginsCard from '../components/ui/LegacyLoginsCard';
 import ChangePasswordForm from '../components/ui/ChangePasswordForm';
+import DocumentsSection from '../components/ui/DocumentsSection';
 import { passwordProblem } from '../lib/staffAuth';
 import { supabaseEnabled } from '../lib/supabase';
 import LocationInput from '../components/ui/LocationInput';
 import { sendSms, smsTemplates } from '../lib/sms';
 import type { Owner } from '../types';
 import { RECORDS_FROM, setShowingOlder, showingOlder } from '../lib/recordsFrom';
-import { Archive, FileSignature, MessageSquareText, ReceiptText } from 'lucide-react';
+import { Archive, MessageSquareText } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 // ─── OTP helpers ────────────────────────────────────────────────────────────
@@ -399,32 +400,6 @@ export default function Settings() {
             </button>
           )}
 
-          {useAuthStore.getState().can('canAgreementDesign') && (
-            <Link to="/agreement-design"
-              className="flex items-start gap-4 p-4 bg-white rounded-2xl shadow-card border border-gray-100 hover:border-navy-200 hover:shadow-md text-left transition-all">
-              <div className="w-11 h-11 rounded-xl bg-red-600 flex items-center justify-center flex-shrink-0">
-                <FileSignature size={20} className="text-white" />
-              </div>
-              <div>
-                <p className="font-semibold text-navy-800 text-sm">Agreement design</p>
-                <p className="text-xs text-navy-400 mt-1 leading-relaxed">Upload your rental agreement PDF and place booking fields on it. Print agreement then fills it in for each booking.</p>
-              </div>
-            </Link>
-          )}
-
-          {useAuthStore.getState().can('canDesignInvoice') && (
-            <Link to="/invoice-design"
-              className="flex items-start gap-4 p-4 bg-white rounded-2xl shadow-card border border-gray-100 hover:border-navy-200 hover:shadow-md text-left transition-all">
-              <div className="w-11 h-11 rounded-xl bg-red-600 flex items-center justify-center flex-shrink-0">
-                <ReceiptText size={20} className="text-white" />
-              </div>
-              <div>
-                <p className="font-semibold text-navy-800 text-sm">Invoice design</p>
-                <p className="text-xs text-navy-400 mt-1 leading-relaxed">Upload your invoice PDF, place the fields and the two tables — rental days, and charges &amp; deductions. Print invoice then fills it in for each booking.</p>
-              </div>
-            </Link>
-          )}
-
           {(useAuthStore.getState().can('canSmsTemplatesView') || useAuthStore.getState().can('canSmsTemplatesEdit')) && (
             <Link to="/sms-templates"
               className="flex items-start gap-4 p-4 bg-white rounded-2xl shadow-card border border-gray-100 hover:border-navy-200 hover:shadow-md text-left transition-all">
@@ -438,22 +413,12 @@ export default function Settings() {
             </Link>
           )}
 
-          {useAuthStore.getState().can('canAgreementWording') && (
-            <Link to="/agreements"
-              className="flex items-start gap-4 p-4 bg-white rounded-2xl shadow-card border border-gray-100 hover:border-navy-200 hover:shadow-md text-left transition-all">
-              <div className="w-11 h-11 rounded-xl bg-navy-800 flex items-center justify-center flex-shrink-0">
-                <FileSignature size={20} className="text-white" />
-              </div>
-              <div>
-                <p className="font-semibold text-navy-800 text-sm">Booking e-Agreement</p>
-                <p className="text-xs text-navy-400 mt-1 leading-relaxed">The policy values, the approved wording (CRC-AGR-003), exceptions and the go-live switch for the online booking agreement.</p>
-              </div>
-            </Link>
-          )}
-
           {admin && supabaseEnabled && <div id="set-older-records"><OlderRecordsCard /></div>}
         </div>
       </section>
+
+      {/* ── Documents: the agreements, invoices and receipts, to design ── */}
+      <DocumentsSection />
 
       {/* ── My password (everyone, when logins are on Supabase) ── */}
       {supabaseEnabled && (

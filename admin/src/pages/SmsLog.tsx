@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { CheckCheck, Check, ChevronDown, Download, Loader2, MessageSquareText, RefreshCw, Search, Slash, XCircle, Clock } from 'lucide-react';
 import Header from '../components/layout/Header';
 import Select from '../components/ui/Select';
@@ -27,7 +27,8 @@ const PAGE = 100;
 export const SMS_CATEGORY: Record<string, string> = {
   bookingConfirmation: 'Booking confirmed', bookingModified: 'Booking changed', bookingCancelled: 'Booking cancelled',
   paymentReceived: 'Payment received', paymentReminder: 'Payment reminder', pickupReminder: 'Pickup reminder',
-  vehicleHandedOver: 'Vehicle handed over', returnReminder: 'Return reminder', overdueReturn: 'Overdue return',
+  vehicleHandedOver: 'Rental started', returnReminder: 'Return reminder', overdueReturn: 'Overdue return',
+  returnReceived: 'Vehicle received back', rentalCompleted: 'Final bill', paymentReceipt: 'Payment receipt',
   extraCharge: 'Extra charge', depositRefund: 'Deposit refund', pickupOtp: 'Pickup code', thankYouFeedback: 'Thank you / feedback',
   customerDetailsRequest: 'Details request', creditReminder: 'Credit reminder', creditOtp: 'Credit code',
   ownerVehicleBooked: 'Owner: car booked', ownerHandover: 'Owner: handover', ownerPayoutSettled: 'Owner: payout settled',
@@ -101,7 +102,8 @@ export default function SmsLog() {
   const [counts, setCounts] = useState<{ total: number; byStatus: Record<string, number>; units: number } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
 
-  const [q, setQ] = useState('');
+  const [params] = useSearchParams();
+  const [q, setQ] = useState(() => params.get('q') ?? '');   // a booking's texts: SMS log?q=<booking id>
   const [query, setQuery] = useState('');           // q, applied after typing stops
   const [status, setStatus] = useState('');
   const [role, setRole] = useState('');

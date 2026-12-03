@@ -338,7 +338,15 @@ export async function uploadReceiptPdf(bookingId: string, blob: Blob): Promise<s
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-/** Called at booking confirmation time: generates the PDF, uploads it, sends SMS + email. */
+/** the booking confirmation text (also the booking → Messages preview) */
+export function bookingConfirmationText(booking: Booking, vehicle: Vehicle | undefined, receiptUrl?: string | null) {
+  const vehicleLabel = vehicle ? `${vehicle.brand} ${vehicle.model}` : 'your vehicle';
+  const baseMsg = smsTemplates.bookingConfirmation(booking.customerName, vehicleLabel, booking.startDate, booking.endDate, booking.totalAmount ?? 0);
+  return receiptUrl ? `${baseMsg}\n\nView your booking confirmation receipt:\n${receiptUrl}` : baseMsg;
+}
+
+/** Called at booking confirmation time (and from the booking → Messages): generates the PDF, uploads it, sends SMS + email.
+ *  true = the text went. */
 export async function sendBookingReceipt(
   booking: Booking,
   vehicle: Vehicle | undefined,
@@ -375,23 +383,13 @@ export async function sendBookingReceipt(
   }
 
   // 3. Send SMS with booking summary + receipt link
-  const vehicleLabel = vehicle ? `${vehicle.brand} ${vehicle.model}` : 'your vehicle';
-  const baseMsg = smsTemplates.bookingConfirmation(
-    booking.customerName,
-    vehicleLabel,
-    booking.startDate,
-    booking.endDate,
-    booking.totalAmount ?? 0,
-  );
-  const smsBody = receiptUrl
-    ? `${baseMsg}\n\nView your booking confirmation receipt:\n${receiptUrl}`
-    : baseMsg;
-  sendSms(booking.customerPhone, smsBody, {
+  const smsBody = bookingConfirmationText(booking, vehicle, receiptUrl);
+  return sendSms(booking.customerPhone, smsBody, {
     category:      'bookingConfirmation',
     role:          'customer',
     relatedId:     booking.id,
     transactional: true,
-  }).catch((e) => console.error('[receipt] sms failed:', e));
+  }).catch((e) => { console.error('[receipt] sms failed:', e); return false; });
 }
 
 /** The Receipt button: prints the document designed in Settings → Invoice design (or the built-in invoice).

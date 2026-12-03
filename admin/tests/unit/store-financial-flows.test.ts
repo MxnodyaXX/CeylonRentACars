@@ -56,6 +56,7 @@ vi.mock('../../src/lib/sms', () => ({
     referralConverted:   vi.fn().mockReturnValue(''),
     adminNewBooking:     vi.fn().mockReturnValue(''),
     paymentReceived:     vi.fn().mockReturnValue(''),
+    vehicleHandedOver:   vi.fn().mockReturnValue(''),
     referralReceived:    vi.fn().mockReturnValue(''),
     ownerExpenseLogged:  vi.fn().mockReturnValue(''),
     adminNewInquiry:     vi.fn().mockReturnValue(''),

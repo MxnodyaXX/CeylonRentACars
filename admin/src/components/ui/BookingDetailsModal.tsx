@@ -17,6 +17,7 @@ import Modal from './Modal';
 import VehicleImage from './VehicleImage';
 import { vehicleBodyColor } from './CarSVG';
 import HandoverModal from './HandoverModal';
+import BookingMessages from './BookingMessages';
 import ExtendRentalModal from './ExtendRentalModal';
 import SwapVehicleModal from './SwapVehicleModal';
 import ExchangeVehicleModal from './ExchangeVehicleModal';
@@ -38,7 +39,9 @@ import { durationLabel, UNIT, RentalType } from '../../lib/rentalPeriod';
 import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue, bookingOverpaid } from '../../lib/credit';
 import { buildBookingWhatsAppMsg, openWhatsApp } from '../../lib/whatsapp';
 import { printBookingConfirmation } from '../../lib/printReceipt';
-import { sendSms } from '../../lib/sms';
+import { sendSms, smsTemplates } from '../../lib/sms';
+import { supabaseEnabled } from '../../lib/supabase';
+import { hasReceipt, paymentReceiptFor, paymentReceiptLink, printPaymentReceipt } from '../../lib/paymentReceipts';
 import { DEFAULT_POLICIES } from '../../lib/printAgreement';
 import { printBookingAgreement } from '../../lib/agreementTemplate';
 import { feedbackMessage, linkFor } from '../../pages/Feedback';
@@ -47,12 +50,13 @@ import type {
 } from '../../types';
 import { askConfirm } from '../../lib/dialog';
 
-type Tab = 'overview' | 'payments' | 'vehicle' | 'documents' | 'breakdowns' | 'history';
+type Tab = 'overview' | 'payments' | 'vehicle' | 'documents' | 'messages' | 'breakdowns' | 'history';
 const TABS: { id: Tab; label: string; icon: typeof FileText }[] = [
   { id: 'overview', label: 'Overview', icon: ClipboardList },
   { id: 'payments', label: 'Payments', icon: Wallet },
   { id: 'vehicle', label: 'Vehicle & handover', icon: ShieldCheck },
   { id: 'documents', label: 'Documents', icon: FileText },
+  { id: 'messages', label: 'Messages', icon: MessageSquare },
   { id: 'breakdowns', label: 'Breakdowns', icon: AlertTriangle },
   { id: 'history', label: 'History', icon: History },
 ];
@@ -261,7 +265,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
   const noMoney = om.hides(b);
   const noPeople = cp.hides(b);
   const tabs = (page ? TABS.filter((x) => x.id !== 'overview') : TABS)
-    .filter((x) => !(noMoney && x.id === 'payments') && !(noPeople && (x.id === 'documents' || x.id === 'history')));
+    .filter((x) => !(noMoney && x.id === 'payments') && !(noPeople && (x.id === 'documents' || x.id === 'messages' || x.id === 'history')));
   const tabBar = (
     <div className={`flex gap-1 overflow-x-auto no-scrollbar border-b border-navy-100 ${page ? 'px-2' : '-mx-1 px-1'}`}>
       {tabs.map(({ id, label, icon: I }) => (
@@ -282,6 +286,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
         printBookingAgreement(b, vehicle, { owner, driverName: driver?.name, staff: by });
         store.logBookingActivity(b.id, { by, type: 'Agreement', text: 'Rental agreement printed' }, { agreement: { ...(b.agreement ?? {}), printedAt: new Date().toISOString() } });
       }} />}
+      {tab === 'messages' && !noPeople && <BookingMessages b={b} by={by} canPay={may.pay} />}
       {tab === 'breakdowns' && <BookingBreakdownsTab b={b} canReport={may.breakdowns && (b.status === 'Ongoing' || b.status === 'Confirmed')} />}
       {tab === 'history' && !noPeople && <HistoryTab b={b} by={by} legacy={handovers.filter((h) => h.bookingId === b.id)} />}
     </>
@@ -731,6 +736,42 @@ function LegacySplit({ b, row, by, onDone }: { b: Booking; row: PaymentEntry; by
   );
 }
 
+/** a payment's filled receipt (advance / handover / final): open it to print or save, or text its link to the customer */
+function ReceiptButtons({ b, entryId, canSend }: { b: Booking; entryId: string; canSend: boolean }) {
+  const vehicles = useStore((s) => s.vehicles);
+  const logBookingActivity = useStore((s) => s.logBookingActivity);
+  const [sending, setSending] = useState(false);
+  const v = vehicles.find((x) => x.id === b.vehicleId);
+  const r = paymentReceiptFor(b, v, entryId);
+  if (!r) return null;
+  const send = async () => {
+    if (!(await askConfirm(`Text receipt ${r.receiptNo} to ${b.customerName} (${b.customerPhone})?`, { title: 'Send the receipt', confirmLabel: 'Send' }))) return;
+    setSending(true);
+    try {
+      const link = await paymentReceiptLink(b, v, entryId);
+      if (!link) { toast.error('Receipt not sent', 'It could not be made or stored — try again, or print it and send the PDF.'); return; }
+      const ok = await sendSms(b.customerPhone, smsTemplates.paymentReceipt(b.customerName, r.receiptNo, link),
+        { category: 'paymentReceipt', role: 'customer', relatedId: b.id, transactional: true });
+      if (ok) {
+        logBookingActivity(b.id, { by: 'System', type: 'Message', text: `Receipt ${r.receiptNo} sent to the customer` });
+        toast.success('Receipt sent', `${r.receiptNo} — see the SMS log.`);
+      }
+    } finally { setSending(false); }
+  };
+  return (
+    <span className="ml-2 inline-flex items-center gap-2 whitespace-nowrap">
+      <button type="button" title={`${r.receiptNo} — open to print or save as PDF`}
+              onClick={() => { if (!printPaymentReceipt(b, v, entryId)) toast.error('Receipt not opened', 'Allow pop-ups for this site and try again.'); }}
+              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-navy-600 hover:text-navy-900 underline"><Receipt size={11} /> Receipt</button>
+      {canSend && supabaseEnabled && (
+        <button type="button" disabled={sending} onClick={() => void send()} title="Text the receipt link to the customer"
+                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 underline disabled:opacity-50">
+          <SendIcon size={11} /> {sending ? 'Sending…' : 'Send'}</button>
+      )}
+    </span>
+  );
+}
+
 function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, extraKmRate }: {
   b: Booking; by: string; canPay: boolean; parts: { record: boolean; refund: boolean; deposit: boolean; charges: boolean }; price: ReturnType<typeof priceBreakdown>; commissionPayout?: number; includedKm: number; extraKmRate: number;
 }) {
@@ -819,7 +860,8 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
                       {parts.record && p.id.startsWith('legacy') && splitting !== p.id && (
                         <button type="button" onClick={() => setSplitting(p.id)} className="ml-2 text-xs font-semibold text-amber-800 underline">Split into the real entries</button>)}
                       {parts.record && !p.id.startsWith('legacy') && p.method !== 'Security deposit' && p.method !== SHOP_PAID_METHOD && splitting !== p.id && (
-                        <button type="button" onClick={() => setSplitting(p.id)} className="ml-2 text-[11px] text-navy-400 hover:text-navy-800 underline">Correct</button>)}</td>
+                        <button type="button" onClick={() => setSplitting(p.id)} className="ml-2 text-[11px] text-navy-400 hover:text-navy-800 underline">Correct</button>)}
+                      {hasReceipt(p) && <ReceiptButtons b={b} entryId={p.id} canSend={canPay} />}</td>
                     <td className="px-1 text-navy-500 text-xs">{p.by}</td>
                     <td className={`px-1 text-right font-semibold whitespace-nowrap ${sign(p.kind) < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{sign(p.kind) < 0 ? '−' : '+'}{rs(p.amount)}</td>
                   </tr>

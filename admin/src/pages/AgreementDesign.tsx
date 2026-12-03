@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlignCenter, AlignLeft, AlignRight, ArrowLeft, Bold, Check, Circle, Copy, Files, Image as ImageIcon, Italic, ListOrdered, Minus, PenLine,
   FilePlus2, PanelBottom, PanelTop, Printer, ReceiptText, Save, Square, Table2, Trash2, Type, Undo2, Upload, ZoomIn, ZoomOut,
@@ -13,7 +13,7 @@ import { bookingNo } from '../lib/bookingRecord';
 import {
   A4, DEFAULT_FONT, FIELDS, FONTS, SAMPLE_VALUES, TERM_FIELDS, agreementHtml, agreementValues, applyTerms, breakdownHtml, emptyTemplate, fieldLabel, fillText, imageToPage, isTicked,
   loadAgreementTemplate, pdfToPages, saveAgreementTemplate, uploadTemplateImage, GROWS, flowArea, shapeRadius, zoneBox,
-  deleteSavedDesign, loadDesignLibrary, saveDesignAs, MUST_SHOW, invoiceCaseOf, templateIdFor, loadInvoiceUses, saveInvoiceUses, INVOICE_CASES, type InvoiceUses, INVOICE_GROUP, TABLE_COLS, TABLE_DEFAULTS, invoiceTableHtml, summaryTableHtml, SUMMARY_ROWS,
+  deleteSavedDesign, loadDesignLibrary, saveDesignAs, MUST_SHOW, invoiceCaseOf, templateIdFor, loadInvoiceUses, saveInvoiceUses, INVOICE_CASES, type InvoiceUses, type InvoiceCase, INVOICE_GROUP, TABLE_COLS, TABLE_DEFAULTS, invoiceTableHtml, summaryTableHtml, SUMMARY_ROWS,
   type AgreementTemplate, type DocKind, type SavedDesign, type TplElement, type TplKind,
 } from '../lib/agreementTemplate';
 import type { StaffPart, StaffAbility } from '../types/auth';
@@ -159,6 +159,31 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
       .catch((e) => toast.error(`Could not load the ${copy.noun} design`, e?.message))
       .finally(() => setLoaded(true));
   }, [doc]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // opened from Settings → Documents (?case=customerOwes…): straight on the template for that situation
+  const [params, setParams] = useSearchParams();
+  const wantCase = doc === 'invoice' ? (params.get('case') as InvoiceCase | null) : null;
+  useEffect(() => {
+    if (!wantCase || !loaded) return;
+    let off = false;
+    Promise.all([loadDesignLibrary('invoice'), loadInvoiceUses()]).then(([l, u]) => {
+      if (off) return;
+      setLib(l); setLibUses(u);
+      const id = templateIdFor(u, wantCase, l).id;
+      const d = id ? l.find((x) => x.id === id) : undefined;
+      if (d) {
+        setTpl({ ...d.template, name: d.name }); setTarget({ id: d.id, name: d.name });
+        past.current = []; setDirty(false); setPageIdx(0); setSels([]);
+      } else if (wantCase === 'confirmation') {
+        setLibOpen(true);
+        toast.info('No booking confirmation yet', 'Start a new document → Booking confirmation makes it with the header and footer of your invoice.');
+      } else {
+        toast.info('Prints with the invoice in use', 'No template of its own for this situation — this is the invoice in use. Templates → Save as a template to give it its own.');
+      }
+      setParams({}, { replace: true });
+    }).catch(() => undefined);
+    return () => { off = true; };
+  }, [wantCase, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const el = wrap.current;

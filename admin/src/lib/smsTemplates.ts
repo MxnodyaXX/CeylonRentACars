@@ -32,6 +32,7 @@ export interface SmsTemplateInfo {
   text: string;
 }
 
+const RECEIPT_VAR = { key: 'receipt', label: 'Receipt link', sample: 'https://crac.lk/r/CRC-ADV-K3F9-1.pdf' };
 const V = {
   name:     { key: 'name',     label: 'Customer name',  sample: 'K.K.K Kumari' },
   owner:    { key: 'owner',    label: 'Owner name',     sample: 'Kamal Perera' },
@@ -58,11 +59,15 @@ export const SMS_TEMPLATES: SmsTemplateInfo[] = [
     when: 'A booking is saved (and when its receipt is printed)', vars: [V.name, V.vehicle, V.start, V.end, V.total],
     text: `Dear {name},\nYour booking is confirmed.\n\nVehicle: {vehicle}\nFrom: {start}\nTo: {end}\nTotal: {total}\n\nThank you for choosing us.\n${SIGN}` },
   { key: 'paymentReceived', group: 'Customer', label: 'Payment received (balance left)', used: true,
-    when: 'A payment is recorded and part of the bill is still due', vars: [V.name, V.amount, V.balance],
-    text: `Dear {name},\nWe have received your payment.\n\nPaid: {amount}\nBalance due: {balance}\n\nThank you,\n${SIGN}` },
+    when: 'A payment is recorded and part of the bill is still due', vars: [V.name, V.amount, V.balance, RECEIPT_VAR],
+    text: `Dear {name},\nWe have received your payment.\n\nPaid: {amount}\nBalance due: {balance}[\n\nReceipt: {receipt}]\n\nThank you,\n${SIGN}` },
+  { key: 'paymentReceipt', group: 'Customer', label: 'Payment receipt (sent from the payment log)', used: true,
+    when: 'Send on a payment in the booking → Payments → Payment log', vars: [V.name, { key: 'number', label: 'Receipt number', sample: 'CRC-ADV-K3F9-1' }, RECEIPT_VAR],
+    required: ['receipt'],
+    text: `Dear {name},\nHere is your payment receipt {number}:\n{receipt}\n\nThank you,\n${SIGN}` },
   { key: 'paymentReceivedFull', group: 'Customer', label: 'Payment received (fully paid)', used: true,
-    when: 'A payment is recorded and the bill is now fully paid', vars: [V.name, V.amount],
-    text: `Dear {name},\nWe have received your payment of {amount}.\nYour rental is now fully paid.\n\nThank you,\n${SIGN}` },
+    when: 'A payment is recorded and the bill is now fully paid', vars: [V.name, V.amount, RECEIPT_VAR],
+    text: `Dear {name},\nWe have received your payment of {amount}.\nYour rental is now fully paid.[\n\nReceipt: {receipt}]\n\nThank you,\n${SIGN}` },
   { key: 'pickupReminder', group: 'Customer', label: 'Pickup reminder', used: true,
     when: 'Every morning, for trips starting tomorrow', vars: [V.name, V.vehicle, V.start, { key: 'place', label: 'Pickup place', sample: 'Colombo' }],
     text: `Dear {name},\nYour vehicle is ready for pickup.\n\nVehicle: {vehicle}\nDate: {start}[\nPlace: {place}]\n\nWe look forward to serving you.\n${SIGN}` },
@@ -90,8 +95,9 @@ export const SMS_TEMPLATES: SmsTemplateInfo[] = [
     text: `Dear {name},\nYour booking for {vehicle} has been cancelled.\n\nPlease contact us if you have any questions.\n${SIGN}` },
   { key: 'paymentReminder', group: 'Customer', label: 'Payment reminder', used: false, when: '—', vars: [V.name, V.balance],
     text: `Dear {name},\nA reminder that a balance remains on your rental.\n\nBalance due: {balance}\n\nKindly settle it at your earliest convenience.\n${SIGN}` },
-  { key: 'vehicleHandedOver', group: 'Customer', label: 'Vehicle handed over', used: false, when: '—', vars: [V.name, V.vehicle],
-    text: `Dear {name},\nYour vehicle {vehicle} has been handed over.\n\nPlease drive safely and call us anytime for help.\n${SIGN}` },
+  { key: 'vehicleHandedOver', group: 'Customer', label: 'Rental started (vehicle handed over)', used: true,
+    when: 'When the rental is started (the pickup form is saved)', vars: [V.name, V.vehicle, { key: 'date', label: 'Return date and time', sample: '25 Dec 2026, 10:00 am' }],
+    text: `Dear {name},\nYour rental has started. Vehicle {vehicle} has been handed over to you.[\n\nReturn: {date}]\n\nPlease drive safely and call us anytime for help.\n${SIGN}` },
   { key: 'extraCharge', group: 'Customer', label: 'Extra charge', used: false, when: '—', vars: [V.name, V.amount, { key: 'reason', label: 'Reason', sample: 'extra km' }],
     text: `Dear {name},\nAn additional charge applies to your rental.\n\nFor: {reason}\nAmount: {amount}\n\nKindly settle it at your convenience.\n${SIGN}` },
   { key: 'depositRefund', group: 'Customer', label: 'Deposit refund', used: false, when: '—', vars: [V.name, V.amount],
@@ -251,14 +257,19 @@ export const smsTemplates = {
   bookingModified: (name: string, vehicle: string, start: string, end: string) =>
     smsText('bookingModified', { name, vehicle, start, end }),
   bookingCancelled: (name: string, vehicle: string) => smsText('bookingCancelled', { name, vehicle }),
-  paymentReceived: (name: string, amount: number, balance: number) =>
-    balance > 0 ? smsText('paymentReceived', { name, amount: rs(amount), balance: rs(balance) }) : smsText('paymentReceivedFull', { name, amount: rs(amount) }),
+  /** with the filled receipt's link when there is one (a text saved before the link existed gets it added at the end) */
+  paymentReceived: (name: string, amount: number, balance: number, receipt?: string) => {
+    const t = balance > 0 ? smsText('paymentReceived', { name, amount: rs(amount), balance: rs(balance), receipt: receipt ?? '' })
+      : smsText('paymentReceivedFull', { name, amount: rs(amount), receipt: receipt ?? '' });
+    return receipt && !t.includes(receipt) ? `${t}\n\nReceipt: ${receipt}` : t;
+  },
   paymentReminder: (name: string, balance: number) => smsText('paymentReminder', { name, balance: rs(balance) }),
   pickupReminder: (name: string, vehicle: string, start: string, location?: string) => smsText('pickupReminder', { name, vehicle, start, place: location }),
-  vehicleHandedOver: (name: string, vehicle: string) => smsText('vehicleHandedOver', { name, vehicle }),
+  vehicleHandedOver: (name: string, vehicle: string, date?: string) => smsText('vehicleHandedOver', { name, vehicle, date: date ?? '' }),
   /** balance 0 = paid in full (the Balance due line is left out) */
   /** "we've received the vehicle — the final bill follows" (the team recorded the return; Finance completes the bill) */
   returnReceived: (name: string, vehicle: string, date: string) => smsText('returnReceived', { name, vehicle, date }),
+  paymentReceipt: (name: string, number: string, receipt: string) => smsText('paymentReceipt', { name, number, receipt }),
   /** the final bill; balance 0 = paid in full (that line is left out). With the invoice link, the feedback link is left
    *  out (one link keeps the text short) */
   rentalCompleted: (name: string, vehicle: string, total: number, paid: number, balance: number, invoice?: string, link = 'ceylonrentacars.lk/feedback') =>
