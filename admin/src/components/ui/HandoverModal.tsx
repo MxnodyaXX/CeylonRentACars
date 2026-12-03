@@ -70,10 +70,13 @@ const localNow = () => { const d = new Date(); return `${d.getFullYear()}-${pad(
  * Pickup / return handover: odometer, fuel, checklist, damage photos and the customer's
  * signature. Saving starts (pickup) or completes (return) the rental.
  */
-export default function HandoverModal({ booking: b, kind, onClose, onDone }: { booking: Booking; kind: 'pickup' | 'return' | 'recover'; onClose: () => void; onDone?: () => void }) {
+export default function HandoverModal({ booking: b, kind, onClose, onDone }: { booking: Booking; kind: 'pickup' | 'return' | 'recover' | 'bill'; onClose: () => void; onDone?: () => void }) {
   // 'recover': the company takes the vehicle back (non-payment, fraud…) — a return with its reason, closed as "Recovered"
   const recover = kind === 'recover';
-  const step = recover ? 'return' as const : kind;
+  // 'bill': the team already recorded the return (lib/billing.ts) — Finance completes the bill, the readings come filled in
+  const billMode = kind === 'bill';
+  const ret0 = billMode ? b.checklists?.return : undefined;
+  const step = recover || billMode ? 'return' as const : kind;
   // money taken at the pickup: the total handed over, and the part of it that is the security deposit
   const [pkRecv, setPkRecv] = useState('');
   const [pkMethod, setPkMethod] = useState('Cash');
@@ -112,16 +115,17 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   const canPay = useAuthStore((s) => s.currentUser?.role !== 'staff' || s.can('canTakePayments'));
   const vehicle = vehicles.find((v) => v.id === b.vehicleId);
   const pickup = b.checklists?.pickup;
-  const [at, setAt] = useState(localNow());
+  const isoToLocal = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const [at, setAt] = useState(ret0?.at ? isoToLocal(ret0.at) : localNow());
   const [location, setLocation] = useState((kind === 'pickup' ? b.pickupLocation : b.dropLocation) ?? '');
-  const [odometer, setOdometer] = useState<number | ''>(step === 'return' ? '' : vehicle?.mileage ?? '');
+  const [odometer, setOdometer] = useState<number | ''>(ret0?.odometer ?? (step === 'return' ? '' : vehicle?.mileage ?? ''));
   // the meter it was read from: the odometer, or a trip meter (Trip A/B) — a return reading defaults to the pickup's
-  const [odoMeter, setOdoMeter] = useState<KmMeter>(step === 'return' ? meterOf(pickup?.meter) : 'odo');
-  const [fuel, setFuel] = useState<string>(step === 'return' ? '' : 'Full');
+  const [odoMeter, setOdoMeter] = useState<KmMeter>(ret0 ? meterOf(ret0.meter) : step === 'return' ? meterOf(pickup?.meter) : 'odo');
+  const [fuel, setFuel] = useState<string>(ret0?.fuel && ret0.fuel !== '—' ? ret0.fuel : step === 'return' ? '' : 'Full');
   const [items, setItems] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(CHECK_ITEMS.map((i) => [i, step === 'return' ? pickup?.items?.[i] ?? true : true])));
-  const [damage, setDamage] = useState('');
-  const [notes, setNotes] = useState('');
+    Object.fromEntries(CHECK_ITEMS.map((i) => [i, ret0?.items?.[i] ?? (step === 'return' ? pickup?.items?.[i] ?? true : true)])));
+  const [damage, setDamage] = useState(ret0?.damage ?? '');
+  const [notes, setNotes] = useState(ret0?.notes ?? '');
   const [photos, setPhotos] = useState<string[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
   const [signature, setSignature] = useState<string>();
@@ -405,6 +409,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
       damage: damage.trim() || undefined, notes: notes.trim() || undefined,
       photos: photos.length ? photos : undefined, signature,
       ...(recover && rcReason ? { recovery: { reason: rcReason, details: rcDetails.trim(), policeRef: rcPolice.trim() || undefined, customerFlagged: rcFlag || undefined } } : {}),
+      ...(isReturn && !recover && !canPay ? { billPending: true } : {}),
     };
     if (isReturn && canPay && chargeKm && kmMode === 'amount' && extraKm > 0 && !kmAlreadyCharged && kmAmountIn.trim() === '') return setError('Enter the agreed amount for the extra km (or untick "Charge it").');
     if (isReturn && canPay && settleDep && keep > 0 && !depNote.trim()) return setError('Say why part of the deposit is kept.');
@@ -492,7 +497,12 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
       if (pkRent > 0) recordPayment(b.id, { kind: 'Payment', amount: pkRent, method: pkMethod, receiptNo: ref, by, note: 'Paid at the pickup' });
       if (pkDeposit > 0) recordPayment(b.id, { kind: 'Deposit received', amount: pkDeposit, method: pkMethod, receiptNo: ref, by, note: 'Security deposit taken at the pickup' });
     }
-    recordHandover(b.id, step, list, location.trim() || undefined);
+    if (billMode && ret0) {
+      const changed = [ret0.odometer !== list.odometer && `odometer ${ret0.odometer ?? '—'} → ${list.odometer ?? '—'}`, ret0.fuel !== list.fuel && `fuel ${ret0.fuel} → ${list.fuel}`].filter(Boolean);
+      useStore.getState().logBookingActivity(b.id, { by, type: 'Handover', text: changed.length ? `Return readings corrected when completing the bill: ${changed.join(', ')}` : 'Completing the final bill' }, {
+        checklists: { ...(b.checklists ?? {}), return: { ...ret0, odometer: list.odometer, meter: list.meter, fuel: list.fuel, items: list.items, damage: list.damage, notes: list.notes } },
+      });
+    } else recordHandover(b.id, step, list, location.trim() || undefined);
     if (isReturn) {
       // only if the rental really completed (e.g. not blocked by a breakdown replacement still out)
       const done = useStore.getState().bookings.find((x) => x.id === b.id);
@@ -559,6 +569,8 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
           creditAmount: creditLeft, creditSettled: creditLeft > 0 ? false : !!fresh.creditAmount,
         });
       }
+      // the bill is done: the customer gets the final bill (with the invoice link) — see the store's completeBill
+      if (billMode) useStore.getState().completeBill(b.id, by);
       if (invoice) {
         const fresh = useStore.getState().bookings.find((x) => x.id === b.id);
         if (fresh && !printInvoice(fresh, vehicle)) toast.error('Invoice not opened', 'Allow pop-ups for this site, then use "Print invoice" in the booking.');
@@ -571,12 +583,17 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   const missingItems = CHECK_ITEMS.filter((i) => !items[i]);
 
   return (
-    <Modal open onClose={onClose} title={kind === 'pickup' ? 'Hand over vehicle — start rental' : recover ? 'Recover vehicle — company takes it back' : 'Receive vehicle — complete rental'} width={isReturn ? 'max-w-[1400px]' : 'max-w-3xl'} maxHeight="max-h-[96vh]">
+    <Modal open onClose={onClose} title={kind === 'pickup' ? 'Hand over vehicle — start rental' : recover ? 'Recover vehicle — company takes it back' : billMode ? 'Complete the final bill' : !canPay ? 'Receive vehicle — record the return' : 'Receive vehicle — complete rental'} width={isReturn ? 'max-w-[1400px]' : 'max-w-3xl'} maxHeight="max-h-[96vh]">
       <div className="space-y-3">
         <div className="rounded-xl bg-navy-50/70 px-3 py-2 text-sm flex flex-wrap justify-between gap-2">
           <span><b className="text-navy-800">{b.customerName}</b> <span className="text-navy-500">· {vehicle ? `${vehicle.brand} ${vehicle.model} (${vehicle.vehicleNumber})` : ''}</span></span>
           {isReturn && pickup && <span className="text-xs text-navy-500">At pickup: {kmWithMeter(pickup.odometer, pickup.meter)} · fuel {pickup.fuel}</span>}
         </div>
+        {billMode && ret0 && (
+          <p className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-sm text-violet-900">
+            <b>Returned {new Date(ret0.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })} — recorded by {ret0.by}.</b> The readings below are as recorded (correct them if needed). The customer has been told the final bill follows: when you complete it, they get the final bill with the invoice link.
+          </p>
+        )}
         {recover && (
           <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-900 flex gap-2">
             <ShieldAlert size={18} className="flex-shrink-0 mt-0.5" />
@@ -768,7 +785,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
             <p className="label !mb-0 !text-sm flex items-center gap-1.5"><Receipt size={16} /> {canPay ? <>Payment &amp; settlement</> : 'Mileage'}</p>
             {!canPay && (
               <p className="rounded-xl bg-sky-50 px-3 py-2 text-xs text-sky-900 flex gap-1.5"><Info size={13} className="mt-0.5 flex-shrink-0" />
-                Record the readings and the car's condition. Finance completes the bill (extra km, late days, charges, payment and deposit) from the booking.</p>
+                Record the readings and the car's condition. When you save, the customer gets a text that the car is back and the final bill follows, and Finance gets an alert to complete the bill (extra km, late days, charges, deposit and payment).</p>
             )}
 
             {/* a part day (e.g. picked up in the evening): one day charged a smaller amount */}
@@ -1302,7 +1319,10 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
           <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
           <button type="button" onClick={save} disabled={uploading}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 ${kind === 'pickup' ? 'bg-navy-800 hover:bg-navy-700' : recover ? 'bg-red-600 hover:bg-red-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}>
-            {kind === 'pickup' ? <><PlayCircle size={15} /> Start rental</> : recover ? <><ShieldAlert size={15} /> Record recovery{invoice ? ' & statement' : ''}</> : <><CheckCircle size={15} /> Complete rental{invoice ? ' & invoice' : ''}</>}
+            {kind === 'pickup' ? <><PlayCircle size={15} /> Start rental</> : recover ? <><ShieldAlert size={15} /> Record recovery{invoice ? ' & statement' : ''}</>
+              : billMode ? <><CheckCircle size={15} /> Complete the bill &amp; send it to the customer</>
+              : !canPay ? <><CheckCircle size={15} /> Save the return</>
+              : <><CheckCircle size={15} /> Complete rental{invoice ? ' & invoice' : ''}</>}
           </button>
         </div>
       </div>

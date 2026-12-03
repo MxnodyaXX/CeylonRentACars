@@ -66,10 +66,15 @@ export const SMS_TEMPLATES: SmsTemplateInfo[] = [
   { key: 'pickupReminder', group: 'Customer', label: 'Pickup reminder', used: true,
     when: 'Every morning, for trips starting tomorrow', vars: [V.name, V.vehicle, V.start, { key: 'place', label: 'Pickup place', sample: 'Colombo' }],
     text: `Dear {name},\nYour vehicle is ready for pickup.\n\nVehicle: {vehicle}\nDate: {start}[\nPlace: {place}]\n\nWe look forward to serving you.\n${SIGN}` },
-  { key: 'rentalCompleted', group: 'Customer', label: 'Rental completed', used: true,
-    when: 'When a rental is completed (the car came back, or the booking is marked Completed)',
-    vars: [V.name, V.vehicle, V.balance, { key: 'link', label: 'Feedback link', sample: 'ceylonrentacars.lk/feedback' }],
-    text: `Dear {name},\nYour rental is complete. Thank you for choosing us.\n\nVehicle: {vehicle}[\nBalance due: {balance}][\n\nTell us how it went: {link}]\n\n${SIGN}` },
+  { key: 'returnReceived', group: 'Customer', label: 'Vehicle received back', used: true,
+    when: 'When the team records the return and Finance still has to complete the bill',
+    vars: [V.name, V.vehicle, V.date],
+    text: `Dear {name},\nWe have received your vehicle back. Your rental is now complete.\n\nVehicle: {vehicle}\nReturned: {date}\n\nYour final bill will be sent to you within a few minutes.\n${SIGN}` },
+  { key: 'rentalCompleted', group: 'Customer', label: 'Final bill (rental completed)', used: true,
+    when: 'When the final bill is completed (at the return, or by Finance after the team recorded it)',
+    vars: [V.name, V.vehicle, V.total, { key: 'paid', label: 'Paid', sample: 'Rs 45,000' }, V.balance,
+      { key: 'invoice', label: 'Invoice link', sample: 'https://crac.lk/i/INV-2026-0BK1.pdf' }, { key: 'link', label: 'Feedback link', sample: 'ceylonrentacars.lk/feedback' }],
+    text: `Dear {name},\nHere is your final bill. Thank you for choosing us.\n\nVehicle: {vehicle}\nFinal bill: {total}\nPaid: {paid}[\nBalance due: {balance}][\n\nInvoice: {invoice}][\n\nTell us how it went: {link}]\n\n${SIGN}` },
   { key: 'returnReminder', group: 'Customer', label: 'Return reminder', used: true,
     when: 'Every morning, for trips ending tomorrow', vars: [V.name, V.vehicle, V.end],
     text: `Dear {name},\nA friendly reminder to return your vehicle on time.\n\nVehicle: {vehicle}\nReturn date: {end}\n\nThank you,\n${SIGN}` },
@@ -252,8 +257,12 @@ export const smsTemplates = {
   pickupReminder: (name: string, vehicle: string, start: string, location?: string) => smsText('pickupReminder', { name, vehicle, start, place: location }),
   vehicleHandedOver: (name: string, vehicle: string) => smsText('vehicleHandedOver', { name, vehicle }),
   /** balance 0 = paid in full (the Balance due line is left out) */
-  rentalCompleted: (name: string, vehicle: string, balance: number, link = 'ceylonrentacars.lk/feedback') =>
-    smsText('rentalCompleted', { name, vehicle, balance: balance > 0 ? rs(balance) : '', link }),
+  /** "we've received the vehicle — the final bill follows" (the team recorded the return; Finance completes the bill) */
+  returnReceived: (name: string, vehicle: string, date: string) => smsText('returnReceived', { name, vehicle, date }),
+  /** the final bill; balance 0 = paid in full (that line is left out). With the invoice link, the feedback link is left
+   *  out (one link keeps the text short) */
+  rentalCompleted: (name: string, vehicle: string, total: number, paid: number, balance: number, invoice?: string, link = 'ceylonrentacars.lk/feedback') =>
+    smsText('rentalCompleted', { name, vehicle, total: rs(total), paid: rs(paid), balance: balance > 0 ? rs(balance) : '', invoice: invoice ?? '', link: invoice ? '' : link }),
   returnReminder: (name: string, vehicle: string, end: string) => smsText('returnReminder', { name, vehicle, end }),
   overdueReturn: (name: string, vehicle: string, end: string) => smsText('overdueReturn', { name, vehicle, end }),
   extraCharge: (name: string, reason: string, amount: number) => smsText('extraCharge', { name, reason, amount: rs(amount) }),

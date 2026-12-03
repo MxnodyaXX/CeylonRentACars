@@ -3,6 +3,7 @@ import { supabase, supabaseEnabled } from './supabase';
 import { sendSms, smsTemplates } from './sms';
 import { sendBookingConfirmationEmail } from '../utils/email';
 import { durationLabel, rateLine } from './rentalPeriod';
+import { bookingNo, priceBreakdown } from './bookingRecord';
 
 // ── Shared Wikipedia image lookup (mirrors VehicleImage.tsx) ─────────────────
 
@@ -242,7 +243,8 @@ function generateHtml(
 
 // ── Receipt → PDF ─────────────────────────────────────────────────────────────
 
-async function captureReceiptAsPdf(html: string): Promise<Blob | null> {
+/** an HTML page (its first .page, or the whole body) as an A4 PDF — also used for the invoice (printInvoice) */
+export async function captureReceiptAsPdf(html: string): Promise<Blob | null> {
   const clean = html.replace(/<script[\s\S]*?<\/script>/gi, '');
   const parser = new DOMParser();
   const doc = parser.parseFromString(clean, 'text/html');
@@ -315,7 +317,8 @@ async function captureReceiptAsPdf(html: string): Promise<Blob | null> {
 
 const RECEIPT_LINK_DAYS = 30;
 
-async function uploadReceiptPdf(bookingId: string, blob: Blob): Promise<string | null> {
+/** a PDF into the private receipts store, with a private link that works for 30 days */
+export async function uploadReceiptPdf(bookingId: string, blob: Blob): Promise<string | null> {
   if (!supabaseEnabled) return null;
   const rand = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
   const path = `${bookingId}/${rand}.pdf`;
@@ -341,10 +344,13 @@ export async function sendBookingReceipt(
   vehicle: Vehicle | undefined,
   driver?: Driver,
 ) {
-  const imgUrl  = vehicle ? await resolveVehicleImage(vehicle) : null;
-  const html    = generateHtml(booking, vehicle, driver, imgUrl);
-  const ref     = `MRAC-${booking.id.slice(0, 8).toUpperCase()}`;
-  const balance = Math.max(0, (booking.totalAmount ?? 0) - (booking.paidAmount ?? 0));
+  void driver;
+  // the document designed in Settings → Invoice design (or the built-in invoice) — the same one the Receipt button prints
+  const { designedInvoiceHtml } = await import('./printInvoice');
+  const html    = await designedInvoiceHtml(booking, vehicle);
+  const ref     = bookingNo(booking);
+  const price   = priceBreakdown(booking, vehicle);
+  const balance = price.due;
 
   // 1. Render receipt as a PDF and upload to Supabase Storage
   const pdfBlob    = await captureReceiptAsPdf(html);
@@ -362,7 +368,7 @@ export async function sendBookingReceipt(
       endDate:     fmtDate(booking.endDate),
       totalDays:   booking.totalDays,
       totalAmount: booking.totalAmount ?? 0,
-      paidAmount:  booking.paidAmount  ?? 0,
+      paidAmount:  price.paid,
       balance,
       receiptUrl,
     }).catch((e) => console.error('[receipt] email failed:', e));
@@ -388,14 +394,14 @@ export async function sendBookingReceipt(
   }).catch((e) => console.error('[receipt] sms failed:', e));
 }
 
-/** Called by the Print button: opens the A4 print preview window only. No SMS/email. */
+/** The Receipt button: prints the document designed in Settings → Invoice design (or the built-in invoice).
+ *  No SMS/email. (The window opens inside the click, so pop-up blockers allow it.) */
 export async function printBookingConfirmation(
   booking: Booking,
   vehicle: Vehicle | undefined,
   driver?: Driver,
 ) {
-  const imgUrl = vehicle ? await resolveVehicleImage(vehicle) : null;
-  const html   = generateHtml(booking, vehicle, driver, imgUrl);
-  const w = window.open('', '_blank', 'width=794,height=1123');
-  if (w) { w.document.write(html); w.document.close(); }
+  void driver;
+  const { printInvoice } = await import('./printInvoice');
+  return printInvoice(booking, vehicle);
 }

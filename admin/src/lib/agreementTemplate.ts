@@ -206,9 +206,22 @@ export const FIELDS: TplField[] = [
   { key: 'paidAtHandover', label: 'Paid (not the advance or deposit)', group: INVOICE_GROUP, sample: '50,000.00' },
   { key: 'amountPayable', label: 'Amount payable (excl. deposit)', group: INVOICE_GROUP, sample: '86,900.00' },
   { key: 'overpayment', label: 'Overpayment held (paid more than the bill)', group: INVOICE_GROUP, sample: '0.00' },
+  // the line before the deposit, turning around by itself: still to pay — or, when they paid more than the bill, the overpayment going back
+  // booking confirmation / advance receipt (a booking not started yet)
+  { key: 'bookingDate', label: 'Booking date (when it was made)', group: INVOICE_GROUP, sample: '20 Nov 2026' },
+  { key: 'confirmTotal', label: 'Confirmation — total rental charges', group: INVOICE_GROUP, sample: '90,000.00' },
+  { key: 'confirmReceived', label: 'Confirmation — received so far (advance + payments)', group: INVOICE_GROUP, sample: '10,000.00' },
+  { key: 'confirmBalance', label: 'Confirmation — balance due at pickup', group: INVOICE_GROUP, sample: '80,000.00' },
+  { key: 'depositStatus', label: 'Confirmation — security deposit (received / to pay at pickup)', group: INVOICE_GROUP, sample: 'To be paid at pickup' },
+  { key: 'balanceLabel', label: 'Before the deposit — wording (Amount payable / Overpayment to be returned)', group: INVOICE_GROUP, sample: 'Amount Payable (Excl. Deposit)' },
+  { key: 'balanceAmount', label: 'Before the deposit — amount (to pay, or the overpayment to give back)', group: INVOICE_GROUP, sample: '86,900.00' },
   { key: 'depositAmount', label: 'Security deposit', group: INVOICE_GROUP, sample: '50,000.00' },
   { key: 'payableAfterDeposit', label: 'Payable after security deposit', group: INVOICE_GROUP, sample: '36,900.00' },
   { key: 'amountReceivable', label: 'Amount receivable (overpayment + deposit we give back)', group: INVOICE_GROUP, sample: '0.00' },
+  // one line that turns around by itself: what's still to pay after the deposit — or, when the deposit is more than that, the rest of
+  // the deposit (and any overpayment) going back to the customer
+  { key: 'afterDepositLabel', label: 'After the deposit — wording (Payable / Deposit balance receivable)', group: INVOICE_GROUP, sample: 'Payable After Security Deposit' },
+  { key: 'afterDepositAmount', label: 'After the deposit — amount (to pay, or to give back)', group: INVOICE_GROUP, sample: '36,900.00' },
   // Agreement
   { key: 'agreementNo', label: 'Agreement no. (booking no.)', group: 'Agreement', sample: 'CRC-2026-K3F9' },
   { key: 'bookingRef', label: 'Booking ref', group: 'Agreement', sample: 'CRC-2026-K3F9' },
@@ -340,6 +353,24 @@ export function rentalRows(b: Booking): RentalRow[] {
 
 /** The charges & deductions table: each extra charge and reduction on the bill, the security deposit,
  *  then the money already received (taken off what's still to pay) */
+/*
+ * The invoice is the bill sent to the customer at the end of the rental — they pay the amount it shows. So it counts the
+ * money received BEFORE the car came back (the advance, payments during the rental). The final payment it asks for —
+ * taken at or after the return — and deposit money used to pay the bill are not taken off: the deposit has its own line.
+ * Before the car is back, everything received so far counts.
+ */
+const BILL_MARGIN_MS = 3 * 3600_000;   // a payment taken just before the return time typed in is still the final payment
+const billCutoff = (b: Booking) => {
+  const at = b.checklists?.return?.at ?? b.returnAt;
+  return at ? new Date(at).getTime() - BILL_MARGIN_MS : Infinity;
+};
+/** payments received before the bill (not the advance, not deposit money) — what the invoice takes off besides the advance */
+export function paidBeforeBill(b: Booking): number {
+  const cut = billCutoff(b);
+  return ledgerOf(b).filter((x) => x.kind === 'Payment' && x.method !== 'Security deposit' && new Date(x.at || b.createdAt).getTime() < cut)
+    .reduce((s, x) => s + x.amount, 0);
+}
+
 export function chargeRows(b: Booking, vehicle?: Vehicle): ChargeRow[] {
   const p = priceBreakdown(b, vehicle);
   const rows: ChargeRow[] = p.lines.filter((l) => l.group !== 'rent').map((l) => ({
@@ -349,28 +380,25 @@ export function chargeRows(b: Booking, vehicle?: Vehicle): ChargeRow[] {
   else if (b.depositType) rows.push({ desc: `Security Deposit — ${b.depositAssetDescription || b.depositType}`, type: 'Deposit', part: 'deposit' });
   const adv = Math.min(p.paid, ledgerOf(b).filter((x) => x.kind === 'Advance').reduce((s, x) => s + x.amount, 0));
   if (adv > 0) rows.push({ desc: 'Advance Payment (Already Received)', type: 'Deduction', amount: -adv, part: 'paid' });
-  const fromDep = depositUsedForBill(b);
-  const refunded = refundedOf(b);
-  if (p.paid - adv - fromDep + refunded > 0) rows.push({ desc: 'Payments Received', type: 'Deduction', amount: -(p.paid - adv - fromDep + refunded), part: 'paid' });
-  if (fromDep > 0) rows.push({ desc: 'Paid From the Security Deposit', type: 'Deduction', amount: -fromDep, part: 'paid' });
+  // received during the rental (before the bill) — the final payment and the deposit used for the bill are what the bill asks for
+  const before = paidBeforeBill(b);
+  if (before > 0) rows.push({ desc: 'Payments Received', type: 'Deduction', amount: -before, part: 'paid' });
   return rows;
 }
 
 /** Deposit money used to pay the bill (recorded as payments "by Security deposit") */
 const depositUsedForBill = (b: Booking) => ledgerOf(b).filter((x) => x.kind === 'Payment' && x.method === 'Security deposit').reduce((s, x) => s + x.amount, 0);
-/** Money given back to the customer as a refund (the deposit going back is separate) */
-const refundedOf = (b: Booking) => ledgerOf(b).filter((x) => x.kind === 'Refund').reduce((s, x) => s + x.amount, 0);
 
 export interface SummaryRow { key: SummaryKey; amount?: number; text?: string }
 
-/** The money at the end of the rental, as the invoice shows it: everything received (before anything is given back)
- *  and the whole deposit set against the bill. Refunds and deposit returns made at the return are not taken off —
- *  the invoice shows what the customer gets back (Amount receivable), whether or not it has been handed over yet. */
+/** The money at the end of the rental, as the bill sent to the customer shows it: what was received before the car came
+ *  back (paidBeforeBill) and the whole deposit set against the bill — so "Payable after security deposit" is what they pay,
+ *  and "Amount receivable" what they get back. Payments, refunds and deposit returns at the return are not taken off. */
 export function settlement(b: Booking, vehicle?: Vehicle) {
   const p = priceBreakdown(b, vehicle);
   const adv = Math.min(p.paid, ledgerOf(b).filter((x) => x.kind === 'Advance').reduce((s, x) => s + x.amount, 0));
   const fromDep = depositUsedForBill(b);
-  const paid = Math.max(0, p.paid - adv - fromDep + refundedOf(b));   // paid at the handover / later: not the advance, not deposit money
+  const paid = paidBeforeBill(b);                                      // received during the rental — not the advance, not the final payment
   const kept = Math.max(0, (b.depositDeduction ?? 0) - fromDep);      // deposit kept for something else (damage…) — never given back
   const deposit = b.depositType === 'cash' ? Math.max(0, (b.depositAmount ?? 0) - kept) : 0;
   const balance = p.bill - adv - paid;                                 // > 0 still to pay before the deposit; < 0 paid too much
@@ -399,7 +427,8 @@ function invoiceValues(b: Booking, vehicle: Vehicle | undefined): Record<string,
   const sum = (f: (l: (typeof p.lines)[number]) => boolean) => p.lines.filter(f).reduce((s, l) => s + l.amount, 0);
   const charges = p.lines.filter((l) => l.group !== 'rent' && l.amount > 0);
   const charged = chargeRows(b, vehicle);
-  const adv = -(charged.find((r) => r.desc.startsWith('Advance'))?.amount ?? 0);
+  // no advance prints 0.00, not -0.00
+  const adv = Math.max(0, -(charged.find((r) => r.desc.startsWith('Advance'))?.amount ?? 0));
   const s = settlement(b, vehicle);
   const today = dNice(new Date().toISOString());
   const type = b.rentalType ?? 'Daily';
@@ -415,13 +444,23 @@ function invoiceValues(b: Booking, vehicle: Vehicle | undefined): Record<string,
     discounts: m2(-sum((l) => l.group !== 'rent' && l.amount < 0)),
     totalCharges: m2(p.bill),
     advancePaid: m2(adv),
-    paidTotal: m2(p.paid),
+    paidTotal: m2(adv + s.paid),   // received before the bill (the advance + payments during the rental)
     paidAtHandover: m2(s.paid),
     amountPayable: m2(s.payable),
     overpayment: m2(s.overpaid),
+    bookingDate: dNice(b.createdAt),
+    confirmTotal: m2(p.bill),
+    confirmReceived: m2(p.paid),
+    confirmBalance: m2(p.due),
+    depositStatus: b.depositType === 'cash' && (b.depositAmount ?? 0) > 0 ? `LKR ${m2(b.depositAmount ?? 0)} — received`
+      : b.depositType && b.depositType !== 'cash' ? `${b.depositAssetDescription || b.depositType} — held` : 'To be paid at pickup',
+    balanceLabel: s.overpaid > 0 ? 'Overpayment To Be Returned' : 'Amount Payable (Excl. Deposit)',
+    balanceAmount: m2(s.overpaid > 0 ? s.overpaid : s.payable),
     depositAmount: b.depositType === 'cash' ? m2(s.deposit) : '',
     payableAfterDeposit: m2(Math.max(0, s.net)),
     amountReceivable: m2(Math.max(0, -s.net)),   // the overpayment + the deposit, when that is more than what is owed
+    afterDepositLabel: s.net >= 0 ? 'Payable After Security Deposit' : 'Deposit Balance Receivable',
+    afterDepositAmount: m2(Math.abs(s.net)),
     rentalTable: JSON.stringify({ rows: rentalRows(b) }),
     chargesTable: JSON.stringify({ rows: charged }),
     summaryTable: JSON.stringify({ rows: summaryRows(b, vehicle) }),
@@ -596,8 +635,17 @@ export async function loadDesignLibrary(doc: DocKind = 'agreement'): Promise<Sav
   });
 }
 
-async function writeDesignLibrary(items: SavedDesign[], doc: DocKind): Promise<void> {
-  const value = { items }, at = new Date().toISOString();
+async function readLibraryValue(doc: DocKind): Promise<{ items?: unknown[]; uses?: InvoiceUses } | null> {
+  if (!supabaseEnabled) { try { return JSON.parse(localStorage.getItem(DOCS[doc].libLocal) || 'null'); } catch { return null; } }
+  const { data, error } = await supabase.from('app_settings').select('value').eq('key', DOCS[doc].lib).maybeSingle();
+  if (error) throw error;
+  return (data?.value as { items?: unknown[]; uses?: InvoiceUses } | null) ?? null;
+}
+
+async function writeDesignLibrary(items: SavedDesign[], doc: DocKind, uses?: InvoiceUses): Promise<void> {
+  // the choice of which template prints when stays as it was unless it's being changed
+  const keep = uses ?? (await readLibraryValue(doc).catch(() => null))?.uses;
+  const value = { items, ...(keep ? { uses: keep } : {}) }, at = new Date().toISOString();
   if (!supabaseEnabled) { localStorage.setItem(DOCS[doc].libLocal, JSON.stringify(value)); return; }
   const { error } = await supabase.from('app_settings').upsert({ key: DOCS[doc].lib, value, updated_at: at }, { onConflict: 'key' });
   if (error) throw error;
@@ -615,6 +663,53 @@ export async function saveDesignAs(name: string, t: AgreementTemplate, by?: stri
   const next = old ? list.map((d) => (d.id === old.id ? item : d)) : [...list, item];
   await writeDesignLibrary(next, doc);
   return next;
+}
+
+/*
+ * Which invoice prints for which booking (Invoice design → Templates → Which template prints), from the bill's own figures:
+ *   confirmation  a booking not started yet (Confirmed)                                  → e.g. "BookingConfirmation"
+ *   customerOwes  still to pay after the deposit, or settled exactly                    → e.g. "CustomerDueInvoice"
+ *   depositBack   the deposit pays what is owed and the rest of it goes back (or all of it) → e.g. "IfAnyDepositAmount…Returned"
+ *   overpaidBack  they paid more than the bill: the overpayment goes back, with the deposit → e.g. "IfAnyAmountOfThePaymentAtHandover…"
+ * Not chosen → a saved template whose name says so (customer…due / deposit / handover, overpaid) → else the invoice in use.
+ * (companyOwes: the earlier single "we owe the customer" choice — still used for both of the last two when they aren't chosen)
+ */
+export type InvoiceCase = 'confirmation' | 'customerOwes' | 'depositBack' | 'overpaidBack';
+export interface InvoiceUses { confirmation?: string; customerOwes?: string; depositBack?: string; overpaidBack?: string; companyOwes?: string }
+export const INVOICE_CASES: { key: InvoiceCase; label: string; hint: string; name: RegExp }[] = [
+  { key: 'confirmation', label: 'Booking confirmed, not started', hint: 'the booking confirmation / advance receipt — at booking, and before the pickup', name: /confirm/i },
+  { key: 'customerOwes', label: 'The customer owes us', hint: 'still to pay after the deposit — or settled exactly', name: /customer\s*_?due|customer.*owe/i },
+  { key: 'depositBack', label: 'Part of the deposit goes back', hint: 'the deposit pays what is owed, the rest is returned (or all of it, when nothing is owed)', name: /deposit/i },
+  { key: 'overpaidBack', label: 'They paid too much', hint: 'more than the bill was paid (e.g. at the handover): the extra goes back, with the deposit', name: /handover|overpa/i },
+];
+export function invoiceCaseOf(b: Booking, vehicle?: Vehicle): InvoiceCase {
+  // not started yet: what the customer gets is the booking confirmation, not a bill
+  if (b.status === 'Confirmed') return 'confirmation';
+  const s = settlement(b, vehicle);
+  if (s.overpaid > 0) return 'overpaidBack';
+  return s.net < 0 ? 'depositBack' : 'customerOwes';
+}
+/** the saved template for a case: the one chosen, else the earlier "we owe the customer" choice, else one whose name says so */
+export function templateIdFor(uses: InvoiceUses, kase: InvoiceCase, lib: Pick<SavedDesign, 'id' | 'name'>[]): { id?: string; byName?: boolean } {
+  const chosen = uses[kase] ?? (kase === 'depositBack' || kase === 'overpaidBack' ? uses.companyOwes : undefined);
+  if (chosen && lib.some((d) => d.id === chosen)) return { id: chosen };
+  const named = lib.find((d) => INVOICE_CASES.find((c) => c.key === kase)!.name.test(d.name));
+  return named ? { id: named.id, byName: true } : {};
+}
+
+export async function loadInvoiceUses(): Promise<InvoiceUses> {
+  return (await readLibraryValue('invoice').catch(() => null))?.uses ?? {};
+}
+export async function saveInvoiceUses(uses: InvoiceUses): Promise<void> {
+  await writeDesignLibrary(await loadDesignLibrary('invoice'), 'invoice', uses);
+}
+/** The invoice design for this booking: the saved template for its case, else the invoice in use */
+export async function invoiceTemplateFor(b: Booking, vehicle?: Vehicle): Promise<AgreementTemplate | null> {
+  const lib = await loadDesignLibrary('invoice').catch(() => [] as SavedDesign[]);
+  const { id } = templateIdFor(await loadInvoiceUses(), invoiceCaseOf(b, vehicle), lib);
+  const d = id ? lib.find((x) => x.id === id) : undefined;
+  if (d) return d.template;
+  return loadAgreementTemplate(false, 'invoice').catch(() => null);
 }
 
 export async function deleteSavedDesign(id: string, doc: DocKind = 'agreement'): Promise<SavedDesign[]> {
@@ -757,6 +852,9 @@ const textOn = (fill: string, c: string) => {
 
 /** The payment summary: one line per amount, the important ones on a coloured band (like a printed invoice).
  *  el.text = what goes before each amount ("Rs. " by default). */
+/** summary lines that always print when they have an amount: the sum is wrong without them */
+export const MUST_SHOW: SummaryKey[] = ['advance', 'paid'];
+
 export function summaryTableHtml(el: TplElement, raw?: string): string {
   let rows: unknown;
   try { rows = JSON.parse(raw || '').rows; } catch { return ''; }
@@ -764,6 +862,9 @@ export function summaryTableHtml(el: TplElement, raw?: string): string {
   const c = hexOr(el.color, '#111111');
   const cur = el.text ?? 'Rs. ';
   const hidden = new Set(el.hideRows ?? []);
+  // the money taken off the total always prints when there is some — without it the summary wouldn't add up
+  // (e.g. Total 164,000 − Advance 30,000 = "Payable 50,000" with the 84,000 paid at the return hidden)
+  MUST_SHOW.forEach((k) => { if ((rows as SummaryRow[]).some((r) => r.key === k && (r.amount ?? 0) !== 0)) hidden.delete(k); });
   const money = (n: number) => (n < 0 ? `(${cur}${m2(-n)})` : `${cur}${m2(n)}`);
   const body = (rows as SummaryRow[]).filter((r) => SUMMARY_ROWS.some((d) => d.key === r.key) && !hidden.has(r.key)).map((r) => {
     const def = SUMMARY_ROWS.find((d) => d.key === r.key)!;
@@ -804,7 +905,11 @@ function elementHtml(el: TplElement, values: Record<string, string>): string {
     }
     case 'summaryTable': {
       const inner = summaryTableHtml(el, values.summaryTable);
-      return inner ? `<div class="el" data-grow="1" data-keep="1" style="${box}font-size:${el.size || 10}pt;line-height:1.2"><div>${inner}</div></div>` : '';
+      // a fully paid rental's reprint: the "Paid in full" stamp over the summary's labels (values.paidStamp = the picture)
+      const stamp = values.paidStamp
+        ? `<img class="paid-stamp" src="${esc(values.paidStamp)}" alt="Paid in full — system reprint" style="position:absolute;left:32%;top:50%;width:46mm;transform:translate(-50%,-50%) rotate(-12deg);opacity:.9;z-index:5;pointer-events:none">`
+        : '';
+      return inner ? `<div class="el" data-grow="1" data-keep="1" style="${box}font-size:${el.size || 10}pt;line-height:1.2${stamp ? ';overflow:visible' : ''}"><div>${inner}</div>${stamp}</div>` : '';
     }
     case 'check':
       return isTicked(el, values) ?`<div class="el t" style="${box}font-size:${el.size || 12}pt;color:${el.color || '#111'};text-align:center;line-height:${el.h}mm;font-weight:700">✓</div>` : '';

@@ -3,7 +3,7 @@ import { AlertCircle, Gauge, History, Lock, Plus, Receipt, RotateCcw, Save, Shie
 import Modal from './Modal';
 import Select from './Select';
 import CompanyShareField from './CompanyShareField';
-import { SHARE_TYPES } from '../../lib/companyShare';
+import { SHARE_TYPES, shareBaseOf, shareBaseParts } from '../../lib/companyShare';
 import { CHANNELS, channelOf } from '../../lib/channels';
 import DateInput from './DateInput';
 import TimePicker from './TimePicker';
@@ -211,6 +211,19 @@ export default function EditBookingModal({ booking, onClose, onSaved }: { bookin
   const clash = live && datesOrVehicleChanged && !!f.vehicleId && !!f.startDate && !!f.endDate
     && !isVehicleAvailable(f.vehicleId, f.startDate, f.endDate, booking.id, f.startTime, f.endTime);
   const bill = Math.max(0, f.totalAmount + extraTotal - f.discount);
+  // the commission is taken from the FINAL bill (as it's saved): rent + every charge on it — the extra km set here too —
+  // − discount (a discount taken off the bill too); parts deductions and a driver's fee aren't shared (lib/companyShare.ts → shareBaseOf)
+  const kmLine: ExtraCharge[] = newKm > 0 ? [{ id: 'km-now', kind: 'Other', amount: newKm, date: f.endDate, note: 'Extra km', status: 'Charged', by: staff, at: '' }] : [];
+  // a balance taken off the bill in this form counts too (a discount, the first day charged less…)
+  const offLine: ExtraCharge[] = offAmount ? [{ id: 'off-now', kind: 'Deduction', amount: -offAmount, date: f.endDate, note: `${OFF_BILL_PREFIX}${offBillLabel(offBill!)}`, status: 'Charged', by: staff, at: '' }] : [];
+  const shareCharges = [...listed, ...kmLine, ...offLine];
+  const shareFields = { totalAmount: f.totalAmount, discount: f.discount, charges: shareCharges,
+    extraCharges: shareCharges.reduce((t, c) => t + c.amount, 0) + f.extraCharges };
+  const shareBase = shareBaseOf(shareFields);
+  const sp = shareBaseParts(shareFields);
+  const shareBasis = sp.charges > 0 || sp.discount > 0
+    ? `On the final bill ${rs(shareBase)}: rent ${rs(sp.rent)}${newKm > 0 ? ` + extra km ${rs(newKm)}` : ''}${sp.charges - newKm > 0 ? ` + other charges ${rs(sp.charges - newKm)}` : ''}${sp.discount > 0 ? ` − discount ${rs(sp.discount)}` : ''}.`
+    : undefined;
   const balance = bill - totals.paid;
 
   const save = () => {
@@ -576,7 +589,7 @@ export default function EditBookingModal({ booking, onClose, onSaved }: { bookin
             </Field>
           )}
           {f.companyShareType ? (
-            <CompanyShareField className="sm:col-span-2" value={f} total={f.totalAmount} days={f.totalDays} rentalType={f.rentalType} autoDefault={false}
+            <CompanyShareField className="sm:col-span-2" value={f} total={shareBase} basis={shareBasis} days={f.totalDays} rentalType={f.rentalType} autoDefault={false}
                                onChange={(v) => setF((cur) => ({ ...cur, ...v }))} />
           ) : (
             <div className="sm:col-span-2 rounded-xl border border-dashed border-navy-200 px-3 py-2 text-xs text-navy-500 flex items-center justify-between gap-2">

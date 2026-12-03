@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { supabase, supabaseEnabled } from './supabase';
+import { isBillPending } from './billing';
 import { bookingNo, rs } from './bookingRecord';
 import { nameKey, referrerOf } from './channels';
 import { fixedDues, fixedTermsOn } from './ownerTerms';
@@ -44,6 +45,7 @@ export function linesFor(ownerId: string, period: string, d: MonthData, from = D
     if (c.ownerId !== ownerId || c.status === 'Paid' || c.settlementId || !c.ownerPayout) return;
     const b = d.bookings.find((x) => x.id === c.bookingId);
     if (!b || b.status !== 'Completed' || b.personal) return;   // personal bookings are not paid out
+    if (isBillPending(b)) return;   // the final bill isn't done yet (lib/billing.ts) — paid out once Finance completes it
     const on = completedOn(b);
     if (!on || on > end || on < from) return;
     const v = d.vehicles.find((x) => x.id === c.vehicleId);
@@ -119,6 +121,23 @@ export function leftOutOf(period: string, d: MonthData, from = DEFAULT_FROM): Le
     }
   });
   return out.sort((a, b) => a.booking.endDate.localeCompare(b.booking.endDate));
+}
+
+/**
+ * A prepared statement keeps the figures of the day it was prepared. When a booking is corrected afterwards (a commission
+ * added, a discount, extra km), the statement and today's figures differ: the lines whose amount changed or that are no
+ * longer due, and the net it should be now. (Lines that came in later are counted separately — they go into next month.)
+ */
+export function statementDrift(prepared: SettlementLine[], live: SettlementLine[]) {
+  const key = (l: SettlementLine) => `${l.kind}:${l.id}`;
+  const now = new Map(live.map((l) => [key(l), l]));
+  const changed = prepared.flatMap((l) => {
+    const n = now.get(key(l));
+    if (!n) return [{ line: l, now: 0, gone: true }];
+    return Math.round(n.amount) !== Math.round(l.amount) ? [{ line: l, now: n.amount, gone: false }] : [];
+  });
+  const delta = changed.reduce((s, c) => s + (c.now - c.line.amount), 0);
+  return { changed, delta, netNow: totalsOf(prepared).net + delta };
 }
 
 export function totalsOf(lines: SettlementLine[]) {

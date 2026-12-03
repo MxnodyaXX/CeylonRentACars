@@ -13,12 +13,13 @@ import { bookingNo } from '../lib/bookingRecord';
 import {
   A4, DEFAULT_FONT, FIELDS, FONTS, SAMPLE_VALUES, TERM_FIELDS, agreementHtml, agreementValues, applyTerms, breakdownHtml, emptyTemplate, fieldLabel, fillText, imageToPage, isTicked,
   loadAgreementTemplate, pdfToPages, saveAgreementTemplate, uploadTemplateImage, GROWS, flowArea, shapeRadius, zoneBox,
-  deleteSavedDesign, loadDesignLibrary, saveDesignAs, INVOICE_GROUP, TABLE_COLS, TABLE_DEFAULTS, invoiceTableHtml, summaryTableHtml, SUMMARY_ROWS,
+  deleteSavedDesign, loadDesignLibrary, saveDesignAs, MUST_SHOW, invoiceCaseOf, templateIdFor, loadInvoiceUses, saveInvoiceUses, INVOICE_CASES, type InvoiceUses, INVOICE_GROUP, TABLE_COLS, TABLE_DEFAULTS, invoiceTableHtml, summaryTableHtml, SUMMARY_ROWS,
   type AgreementTemplate, type DocKind, type SavedDesign, type TplElement, type TplKind,
 } from '../lib/agreementTemplate';
 import type { StaffPart, StaffAbility } from '../types/auth';
 import Modal from '../components/ui/Modal';
 import { askConfirm } from '../lib/dialog';
+import { STARTERS, starterDesign, type StarterKind } from '../lib/starterDesigns';
 
 /* A scribble shown for signatures in the sample preview */
 const SAMPLE_SIG = `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><path d="M8 42c18-30 30-30 26-6s14-26 22-10 10 12 22-4 8 20 26 2 20-6 30 8 22-14 50-6" fill="none" stroke="#1d3c8f" stroke-width="3" stroke-linecap="round"/></svg>')}`;
@@ -125,6 +126,32 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
   const [wrapW, setWrapW] = useState(800);
   const fileIn = useRef<HTMLInputElement>(null), imgIn = useRef<HTMLInputElement>(null);
   const [libOpen, setLibOpen] = useState(false);
+  // invoices: which design is on the canvas — the invoice in use, or a saved template (CustomerDue / CompanyDue…).
+  // Save writes to that one; the others are untouched.
+  const [target, setTarget] = useState<{ id: string; name: string } | null>(null);
+  const [lib, setLib] = useState<SavedDesign[]>([]);
+  const [libUses, setLibUses] = useState<InvoiceUses>({});
+  const reloadLib = () => {
+    if (doc !== 'invoice') return;
+    loadDesignLibrary('invoice').then(setLib).catch(() => setLib([]));
+    loadInvoiceUses().then(setLibUses).catch(() => setLibUses({}));
+  };
+  useEffect(reloadLib, [doc, libOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  const usedFor = (id: string) => INVOICE_CASES.filter((c) => templateIdFor(libUses, c.key, lib).id === id).map((c) => c.label.toLowerCase());
+  /** put another design on the canvas — asks first when there are unsaved changes */
+  const editTarget = async (id: string) => {
+    if ((target?.id ?? '') === id) return;
+    if (dirty && !await askConfirm('The changes on screen are not saved. Switch anyway? They are lost.', { title: 'Unsaved changes', confirmLabel: 'Switch' })) return;
+    if (!id) {
+      const t = await loadAgreementTemplate(true, doc).catch(() => null);
+      setTpl(t ?? emptyTemplate()); setTarget(null);
+    } else {
+      const d = lib.find((x) => x.id === id);
+      if (!d) return;
+      setTpl({ ...d.template, name: d.name }); setTarget({ id: d.id, name: d.name });
+    }
+    past.current = []; setDirty(false); setPageIdx(0); setSels([]);
+  };
 
   useEffect(() => {
     loadAgreementTemplate(true, doc)
@@ -387,6 +414,14 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
   async function save() {
     setSaving(true);
     try {
+      if (target) {
+        // a saved template, edited on its own: saved back under its name (the invoice in use is untouched)
+        setLib(await saveDesignAs(target.name, { ...tpl, name: target.name }, me, doc));
+        setDirty(false);
+        const when = usedFor(target.id);
+        toast.success(`“${target.name}” saved`, when.length ? `It prints when ${when.join(' or ')}.` : 'Choose when it prints in Templates → Which template prints.');
+        return;
+      }
       await saveAgreementTemplate({ ...tpl, updatedBy: me }, doc);
       setDirty(false);
       toast.success(`${copy.Noun} design saved`, `${copy.print} on any booking now fills it in.`);
@@ -586,7 +621,15 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
         <input ref={imgIn} type="file" accept="image/*" hidden onChange={(e) => { void uploadImage(e.target.files); e.target.value = ''; }} />
         </>}
         <span className="flex-1" />
-        {tpl.name && <span className="text-xs text-navy-500" title="The saved template this design came from">Template: <b className="text-navy-800">{tpl.name}</b></span>}
+        {doc === 'invoice' ? (
+          <label className="flex items-center gap-1.5 text-xs text-navy-500">Editing:
+            <select className="input !py-1 !w-auto text-xs font-semibold text-navy-800" value={target?.id ?? ''} onChange={(e) => void editTarget(e.target.value)}
+                    title="Each design is edited and saved on its own">
+              <option value="">The invoice in use</option>
+              {lib.map((d) => <option key={d.id} value={d.id}>{d.name}{usedFor(d.id).length ? ` — prints when ${usedFor(d.id).join(' / ')}` : ''}</option>)}
+            </select>
+          </label>
+        ) : tpl.name && <span className="text-xs text-navy-500" title="The saved template this design came from">Template: <b className="text-navy-800">{tpl.name}</b></span>}
         <button type="button" className={btn} onClick={() => setLibOpen(true)} title="Save this design under a name, open a saved one, or copy its fields"><Files size={13} /> Templates</button>
         <button type="button" className={btn} onClick={undo} title="Undo (Ctrl+Z)"><Undo2 size={13} /></button>
         <button type="button" className={btn} onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))} title="Zoom out"><ZoomOut size={13} /></button>
@@ -600,7 +643,7 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
       </div>
       {busy && <p className="mb-3 text-xs font-semibold text-sky-700 bg-sky-50 rounded-lg px-3 py-2">{busy}</p>}
       <TemplatesModal open={libOpen} onClose={() => setLibOpen(false)} tpl={tpl} me={me} doc={doc}
-        onOpen={(d) => { commit({ ...d.template, name: d.name }); setPageIdx(0); setSels([]); }}
+        onOpen={(d) => { if (doc === 'invoice') { setLib((l) => (l.some((x) => x.id === d.id) ? l : [...l, d])); setTpl({ ...d.template, name: d.name }); setTarget({ id: d.id, name: d.name }); past.current = []; setDirty(false); } else commit({ ...d.template, name: d.name }); setPageIdx(0); setSels([]); }}
         onCopyFields={(d) => {
           // this agreement's pages, the saved template's fields — a field on a page this agreement doesn't have is left out
           const fields = d.template.elements.filter((e) => e.page < tpl.pages.length);
@@ -686,6 +729,16 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
             <div className="rounded-2xl bg-white border border-navy-100 p-3">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-navy-400 mb-1.5">Preview with</p>
               <Select value={preview} onChange={setPreview} options={bookingOptions} searchable />
+              {doc === 'invoice' && (() => {
+                // which design this booking really prints with (customer owes / we owe the customer)
+                const pb = bookings.find((x) => x.id === preview);
+                if (!pb) return null;
+                const kase = invoiceCaseOf(pb, vehicles.find((v) => v.id === pb.vehicleId));
+                const id = templateIdFor(libUses, kase, lib).id, name = id ? lib.find((d) => d.id === id)?.name : undefined;
+                const same = (target?.id ?? '') === (id ?? '');
+                return <p className={`mt-1.5 rounded-lg px-2 py-1 text-[11px] ${same ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
+                  {INVOICE_CASES.find((c) => c.key === kase)!.label} — this booking prints with <b>{name ?? 'the invoice in use'}</b>{same ? '.' : ', not the one on screen.'}</p>;
+              })()}
             </div>
 
             {selEls.length > 1 ? (() => {
@@ -835,6 +888,7 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
                                        onChange={(e) => patch(selected.id, { rowFills: { ...selected.rowFills, [r.key]: e.target.checked ? '' : (r.fill || '#d9d9d9') } })} /> No fill</label>
                                 <span className="text-[10px] text-navy-400 truncate" title={r.hint}>{r.hint}</span>
                               </div>
+                              {!on && MUST_SHOW.includes(r.key) && <p className="pl-6 text-[10px] text-amber-700">Still prints when the booking has an amount here — the summary wouldn't add up without it.</p>}
                             </div>
                           );
                         })}
@@ -1027,12 +1081,40 @@ function TemplatesModal({ open, onClose, tpl, me, doc, onOpen, onCopyFields }: {
   const [list, setList] = useState<SavedDesign[] | null>(null);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState('');
+  // invoices: which saved template prints when the customer owes us / we owe the customer
+  const [uses, setUses] = useState<InvoiceUses>({});
   useEffect(() => {
     if (!open) return;
     setName(tpl.name ?? '');
     setList(null);
     loadDesignLibrary(doc).then(setList).catch((e) => { setList([]); toast.error('Could not load the templates', (e as Error)?.message); });
+    if (doc === 'invoice') loadInvoiceUses().then(setUses).catch(() => setUses({}));
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** a ready-made design for another document, with the header / footer / font / colour of the invoice for a customer who owes */
+  const start = async (kind: StarterKind) => {
+    const info = STARTERS.find((x) => x.kind === kind)!;
+    const lib0 = list ?? [];
+    const same = lib0.find((d) => d.name.toLowerCase() === info.name.toLowerCase());
+    if (same && !await askConfirm(`“${same.name}” already exists. Make it again from the ready-made design? Your changes to it are replaced.`, { title: info.label, confirmLabel: 'Make it again' })) return;
+    setBusy('start');
+    try {
+      const baseId = templateIdFor(uses, 'customerOwes', lib0).id;
+      const base = lib0.find((d) => d.id === baseId)?.template ?? (await loadAgreementTemplate(false, 'invoice').catch(() => null)) ?? tpl;
+      const next = await saveDesignAs(info.name, starterDesign(kind, base), me, doc);
+      setList(next);
+      const made = next.find((d) => d.name === info.name);
+      if (made) { onOpen(made); onClose(); }
+      toast.success(`“${info.name}” made`, 'It has your header, footer and colours. Adjust anything on the page, then Save.');
+    } catch (e) { toast.error('Could not make it', (e as Error)?.message); }
+    finally { setBusy(''); }
+  };
+  const pickUse = async (key: keyof InvoiceUses, id: string) => {
+    const next = { ...uses, [key]: id || undefined };
+    setUses(next); setBusy('uses');
+    try { await saveInvoiceUses(next); toast.success('Saved', id ? `“${list?.find((d) => d.id === id)?.name}” prints when ${INVOICE_CASES.find((c) => c.key === key)!.label.toLowerCase()}.` : 'The invoice in use prints for this.'); }
+    catch (e) { toast.error('Not saved', (e as Error)?.message); }
+    finally { setBusy(''); }
+  };
 
   const fieldCount = (t: AgreementTemplate) => t.elements.filter((e) => e.kind === 'text' && /\{\{/.test(e.text ?? '')).length;
   const saveAs = async () => {
@@ -1076,6 +1158,46 @@ function TemplatesModal({ open, onClose, tpl, me, doc, onOpen, onCopyFields }: {
           {!tpl.pages.length && <p className="mt-1 text-[11px] text-navy-400">Upload the {noun} first.</p>}
         </div>
 
+        {doc === 'invoice' && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+            <p className="font-semibold text-navy-800">Start a new document</p>
+            <p className="text-xs text-navy-500 mb-2">A ready-made design with your invoice's header, footer and colours — it opens here to adjust, and prints for the right bookings by itself.</p>
+            <div className="flex flex-wrap gap-2">
+              {STARTERS.map((x) => {
+                const exists = (list ?? []).some((d) => d.name.toLowerCase() === x.name.toLowerCase());
+                return (
+                  <button key={x.kind} type="button" disabled={busy === 'start'} onClick={() => void start(x.kind)} title={x.hint}
+                          className="rounded-xl border border-emerald-300 bg-white px-3 py-2 text-left text-xs hover:bg-emerald-50 disabled:opacity-50">
+                    <span className="block font-semibold text-navy-800">{x.label}</span>
+                    <span className="block text-navy-500">{exists ? `“${x.name}” exists — make it again` : x.hint}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {doc === 'invoice' && list && list.length > 0 && (
+          <div className="rounded-xl border border-violet-200 bg-violet-50/50 p-3">
+            <p className="font-semibold text-navy-800">Which template prints</p>
+            <p className="text-xs text-navy-500 mb-2">Chosen for each booking from its final figures — the Print invoice and Receipt buttons, and the invoice sent to the customer.</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {INVOICE_CASES.map((c) => {
+                const now = templateIdFor(uses, c.key, list);
+                return (
+                  <label key={c.key} className="text-xs text-navy-600">
+                    <span className="font-semibold text-navy-800">{c.label}</span> <span className="block text-navy-400 leading-snug">{c.hint}</span>
+                    <select className="input !py-1.5 mt-1 text-sm" value={now.byName ? '' : now.id ?? ''} disabled={busy === 'uses'} onChange={(e) => void pickUse(c.key, e.target.value)}>
+                      <option value="">{now.byName ? `${list.find((d) => d.id === now.id)?.name} (matched by its name)` : 'The invoice in use (on screen, saved)'}</option>
+                      {list.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    </select>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div>
           <p className="font-semibold text-navy-800 mb-1">Saved templates</p>
           {list === null ? <p className="text-navy-400">Loading…</p> : list.length === 0 ? <p className="text-navy-400">None yet. Save the design above to start.</p> : (
@@ -1085,7 +1207,8 @@ function TemplatesModal({ open, onClose, tpl, me, doc, onOpen, onCopyFields }: {
                   <div className="flex items-center gap-3 min-w-0">
                     {d.template.pages[0] && <img src={d.template.pages[0].src} alt="" className="w-10 h-14 object-cover rounded border border-navy-100 flex-shrink-0" />}
                     <div className="min-w-0">
-                      <p className="font-semibold text-navy-800 truncate">{d.name}{tpl.name === d.name && <span className="ml-1.5 text-[10px] font-bold uppercase text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">on screen</span>}</p>
+                      <p className="font-semibold text-navy-800 truncate">{d.name}{tpl.name === d.name && <span className="ml-1.5 text-[10px] font-bold uppercase text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">on screen</span>}
+                        {doc === 'invoice' && INVOICE_CASES.filter((c) => templateIdFor(uses, c.key, list ?? []).id === d.id).map((c) => <span key={c.key} className="ml-1.5 text-[10px] font-bold uppercase text-violet-700 bg-violet-50 px-1.5 py-0.5 rounded">prints when {c.label.toLowerCase()}</span>)}</p>
                       <p className="text-[11px] text-navy-400">{d.template.pages.length} page{d.template.pages.length === 1 ? '' : 's'} · {fieldCount(d.template)} booking field{fieldCount(d.template) === 1 ? '' : 's'} · {d.template.elements.length} items
                         {d.savedAt ? ` · saved ${new Date(d.savedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}{d.savedBy ? ` by ${d.savedBy}` : ''}</p>
                     </div>

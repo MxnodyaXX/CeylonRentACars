@@ -93,7 +93,9 @@ describe('invoice — payment summary table', () => {
       { key: 'deposit', amount: 50000 }, { key: 'refund', amount: 16700 },
     ])
     expect(agreementValues(used, vehicle, { staff: 'IT' })).toMatchObject({ amountPayable: '33,300.00', amountReceivable: '16,700.00' })
-    expect(chargeRows(used, vehicle).filter((r) => r.part === 'paid').map((r) => r.amount)).toEqual([-10000, -49700, -33300])
+    // the deposit used for the rest of the bill isn't listed as paid: the invoice is the bill the customer pays from — the summary's
+    // deposit line shows how the deposit is used
+    expect(chargeRows(used, vehicle).filter((r) => r.part === 'paid').map((r) => r.amount)).toEqual([-10000, -49700])
   })
   it('CRC-2026-IFN9: 60,000 paid at pickup, 10,000 deposit, 10,300 refunded and the deposit returned at the return', () => {
     const ifn9 = { ...booking, totalAmount: 49700, extraCharges: 0, charges: [],

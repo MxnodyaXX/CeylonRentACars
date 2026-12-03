@@ -9,12 +9,14 @@ type ShareFields = Pick<Booking, 'companyShareType' | 'companyShareValue' | 'com
 const rs = (n: number) => `Rs ${Math.round(n).toLocaleString('en-LK')}`;
 
 /** On every booking form: how the company's commission is taken, with what the owner gets */
-export default function CompanyShareField({ value, onChange, total, days, rentalType, className = '', autoDefault = true, agreed }: {
+export default function CompanyShareField({ value, onChange, total, days, rentalType, className = '', autoDefault = true, agreed, basis }: {
   value: ShareFields; onChange: (v: ShareFields) => void; total: number; days: number; rentalType?: Booking['rentalType']; className?: string;
   /** new bookings start with the company default; existing ones keep what they have */
   autoDefault?: boolean;
   /** the commission agreed with the chosen car's owner (Vehicles → How the owner is paid) — used instead of the company default */
   agreed?: OwnerShare | null;
+  /** what `total` is made of, when it's the final bill (rent + charges − discount) rather than the rent alone */
+  basis?: string;
 }) {
   const { method: companyMethod, loaded, load } = useCompanyShare();
   useEffect(() => { if (!loaded) load(); }, [loaded, load]);
@@ -67,7 +69,7 @@ export default function CompanyShareField({ value, onChange, total, days, rental
         <p className="text-xs text-navy-600">
           Company <b>{rs(company)}</b> · owner gets <b>{rs(total - company)}</b>
           <span className="block text-navy-400">{none ? 'No commission on this booking — the owner gets the whole rental' : shareWorking(b, total)}</span>
-          <span className="block text-navy-400">Estimate on the rental — worked out again on the final bill at the end of the trip (extra km and other charges included).</span>
+          <span className="block text-navy-400">{basis ?? 'Estimate on the rental — worked out again on the final bill at the end of the trip (extra km and other charges included).'}</span>
         </p>
       ) : <p className="text-xs text-navy-400">Enter the dates and price to see the split.</p>}
     </div>

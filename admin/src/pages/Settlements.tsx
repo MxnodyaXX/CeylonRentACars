@@ -9,6 +9,7 @@ import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToast';
 import { rs } from '../lib/bookingRecord';
+import { statementDrift } from '../lib/settlements';
 import { sendSms, smsTemplates } from '../lib/sms';
 import { printSettlement } from '../lib/printSettlement';
 import { useCompanyFinance } from '../lib/companyFinance';
@@ -143,6 +144,15 @@ export default function Settlements() {
   const [open, setOpen] = useState<string | null>(null);
   const [paying, setPaying] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // the bookings on statements not paid yet: their payout worked out again with today's rules (a commission or discount
+  // added later), so an out-of-date statement shows the right figure. Lines already paid or settled are never touched.
+  const refreshed = useMemo(() => new Set<string>(), []);
+  useEffect(() => {
+    if (!mayPrepare) return;
+    list.filter((x) => x.status === 'pending_approval' || x.status === 'approved')
+      .flatMap((x) => x.lines.filter((l) => l.kind === 'rental' && l.bookingId).map((l) => l.bookingId!))
+      .forEach((id) => { if (!refreshed.has(id)) { refreshed.add(id); useStore.getState().refreshPayout(id); } });
+  }, [list, mayPrepare, refreshed]);
 
   useEffect(() => { refresh(); }, [refresh]);
 
@@ -155,7 +165,9 @@ export default function Settlements() {
       const lines = s && s.status !== 'returned' ? s.lines : live;
       const newSince = s && ['pending_approval', 'approved'].includes(s.status)
         ? live.filter((l) => !s.lines.some((x) => x.kind === l.kind && x.id === l.id)).length : 0;
-      return { owner: o, s, lines, live, t: totalsOf(lines), newSince };
+      // the statement's figures vs today's (a booking corrected after it was prepared) — until it's paid
+      const drift = s && ['pending_approval', 'approved'].includes(s.status) ? statementDrift(s.lines, live) : undefined;
+      return { owner: o, s, lines, live, t: totalsOf(lines), newSince, drift: drift?.changed.length ? drift : undefined };
     }).filter((r) => r.s || r.live.length).sort((a, b) => b.t.net - a.t.net);
   }, [owners, list, period, bookings, commissions, expenses, vehicles, from]);
   const leftOut = useMemo(() => leftOutOf(period, { bookings, commissions, expenses, vehicles, owners }, from),
@@ -268,7 +280,7 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
       {loaded && rows.length === 0 && !before && <div className="card text-center py-14 text-sm text-navy-400">No completed rentals to pay for {periodLabel(period)}.</div>}
 
       <div className="space-y-3">
-        {rows.map(({ owner, s, lines, live, t, newSince }) => {
+        {rows.map(({ owner, s, lines, live, t, newSince, drift }) => {
           const st = STATUS_INFO[s?.status ?? 'not_prepared'];
           const isOpen = open === owner.id;
           const key = owner.id;
@@ -286,6 +298,7 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
                     {lines.some((l) => l.carriedOver) && ' · includes earlier months'}
                   </p>
                 </div>
+                {drift && <span className="hidden sm:inline rounded-full px-2.5 py-0.5 text-[11px] font-semibold bg-red-100 text-red-700">Out of date</span>}
                 <span className={`hidden sm:inline rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>{st.label}</span>
                 <span className={`text-sm font-bold w-28 text-right ${t.net < 0 ? 'text-red-600' : 'text-navy-900'}`}>{money(t.net)}</span>
                 <ChevronDown size={18} className={`text-navy-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
@@ -296,6 +309,26 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
                   <span className={`sm:hidden inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>{st.label}</span>
                   {s?.status === 'returned' && s.reviewNote && (
                     <p className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-800"><b>Sent back:</b> {s.reviewNote}</p>
+                  )}
+                  {drift && s && (
+                    <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2.5 text-sm text-red-900 space-y-2">
+                      <p className="flex gap-2"><AlertTriangle size={16} className="flex-shrink-0 mt-0.5" /><span>
+                        <b>Out of date:</b> {drift.changed.length === 1 ? 'a booking was' : `${drift.changed.length} bookings were`} corrected after this was prepared
+                        (e.g. a commission or a discount added). The statement says <b>{money(s.net)}</b> — it should now be <b>{money(drift.netNow)}</b>
+                        ({drift.delta < 0 ? `${money(-drift.delta)} less` : `${money(drift.delta)} more`}).</span></p>
+                      <ul className="pl-6 text-xs space-y-0.5">
+                        {drift.changed.map((c) => (
+                          <li key={c.line.kind + c.line.id}>{c.line.label}: <span className="line-through opacity-70">{money(c.line.amount)}</span> → <b>{c.gone ? 'no longer due' : money(c.now)}</b></li>
+                        ))}
+                      </ul>
+                      {mayPrepare && (s.status === 'pending_approval' || admin) ? (
+                        <div className="flex justify-end">
+                          <button type="button" disabled={busy === key}
+                                  onClick={async () => { if (await askConfirm(`Update ${owner.name}'s statement to today's figures (${money(drift.netNow)})? It goes back to Brian for approval.`)) run(key, async () => { if (s.status !== 'pending_approval') await withdraw(s.id); await prepare(owner.id, period, live); }, 'Statement updated — sent for approval again'); }}
+                                  className="btn-primary !py-1.5 text-sm inline-flex items-center gap-1.5"><Send size={14} /> Update the statement</button>
+                        </div>
+                      ) : <p className="text-xs pl-6">Ask an admin to update it before it's paid.</p>}
+                    </div>
                   )}
                   {newSince > 0 && (
                     <p className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
@@ -341,7 +374,7 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
                       </>
                     )}
                     {s?.status === 'approved' && mayPrepare && paying !== s.id && (
-                      <button type="button" onClick={() => setPaying(s.id)} className="btn-primary !py-1.5 text-sm inline-flex items-center gap-1.5"><Wallet size={14} /> Record payment</button>
+                      <button type="button" onClick={async () => { if (!drift || await askConfirm(`This statement is out of date — it should be ${money(drift.netNow)}, not ${money(s.net)}. Pay the old figures anyway?`)) setPaying(s.id); }} className="btn-primary !py-1.5 text-sm inline-flex items-center gap-1.5"><Wallet size={14} /> Record payment</button>
                     )}
                   </div>
                   {s?.status === 'approved' && paying === s.id && <PayForm s={s} owner={owner} onDone={() => setPaying(null)} />}

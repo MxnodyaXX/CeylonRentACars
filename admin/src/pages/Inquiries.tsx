@@ -49,7 +49,7 @@ const emptyForm = (): Omit<Inquiry, 'id' | 'createdAt'> => ({
 export default function Inquiries() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { inquiries, owners, addInquiry, updateInquiry } = useStore();
+  const { inquiries, owners, vehicles, addInquiry, updateInquiry } = useStore();
   const [tab, setTab] = useState<Tab>('All');
 
   // Deep-link from dashboard analytics: /inquiries?status=Lost focuses that tab
@@ -62,6 +62,23 @@ export default function Inquiries() {
   const [modal, setModal] = useState<'add' | 'lost' | null>(null);
   const [selected, setSelected] = useState<Inquiry | null>(null);
   const [form, setForm] = useState(emptyForm());
+  // the requested car: one of ours (saved with the inquiry, so its page can quote and check availability), or typed
+  // when the customer doesn't want a particular car ("any van", "a 7-seater")
+  const [carTyped, setCarTyped] = useState(false);
+  const OTHER = '__typed';
+  const carOptions = [
+    { value: OTHER, label: 'Not a particular car — type what they want', sub: 'e.g. any van, a 7-seater', group: 'Other' },
+    ...[...vehicles].sort((a, b) => Number(!!a.weddingOnly) - Number(!!b.weddingOnly) || `${a.brand} ${a.model}`.localeCompare(`${b.brand} ${b.model}`))
+      .map((v) => ({ value: v.id, label: `${v.brand} ${v.model} · ${v.vehicleNumber}`,
+        sub: [v.dailyRent ? `Rs ${v.dailyRent.toLocaleString()}/day` : '', v.status, v.seats ? `${v.seats} seats` : ''].filter(Boolean).join(' · '),
+        group: v.weddingOnly ? 'Wedding cars' : 'Our cars' })),
+  ];
+  const pickCar = (id: string) => {
+    if (id === OTHER) { setCarTyped(true); setForm((x) => ({ ...x, vehicleId: undefined, requestedVehicle: '' })); return; }
+    const v = vehicles.find((x) => x.id === id);
+    setCarTyped(false);
+    setForm((x) => ({ ...x, vehicleId: v?.id, requestedVehicle: v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : '' }));
+  };
 
   // Lost reason state
   const [lostTarget, setLostTarget] = useState<Inquiry | null>(null);
@@ -157,7 +174,7 @@ export default function Inquiries() {
             </button>
           ))}
         </div>
-        <button onClick={() => { setForm(emptyForm()); setModal('add'); }} className="btn-primary flex items-center gap-2 flex-shrink-0">
+        <button onClick={() => { setForm(emptyForm()); setCarTyped(false); setModal('add'); }} className="btn-primary flex items-center gap-2 flex-shrink-0">
           <Plus size={15} /> Add Inquiry
         </button>
       </div>
@@ -319,7 +336,11 @@ export default function Inquiries() {
           </div>
           <div>
             <p className="label">Requested Vehicle *</p>
-            <input className="input" value={form.requestedVehicle} onChange={(e) => set('requestedVehicle', e.target.value)} placeholder="Axio, Prius, Van..." />
+            <Select value={carTyped ? OTHER : form.vehicleId ?? ''} onChange={pickCar} options={carOptions} searchable
+                    placeholder="Choose the car…" searchPlaceholder="Car number, model…" />
+            {carTyped && (
+              <input className="input mt-2" autoFocus value={form.requestedVehicle} onChange={(e) => set('requestedVehicle', e.target.value)} placeholder="e.g. any van, a 7-seater, Axio or Prius" />
+            )}
           </div>
           <div>
             <p className="label">Referral / Source</p>

@@ -1,4 +1,5 @@
 import { channelOf, referrerOf } from '../../lib/channels';
+import { isBillPending, waitingText } from '../../lib/billing';
 import { useOwnerMoney } from '../../lib/ownerMoney';
 import { HIDDEN_CONTACT, maskName, useCustomerPrivacy } from '../../lib/ownerPrivacy';
 import { referralFeeWorking } from '../../lib/referral';
@@ -9,6 +10,7 @@ import {
   AlertTriangle, ArrowLeft, ArrowLeftRight, ArrowRight, CalendarPlus, Camera, CheckCircle, ClipboardList, Copy, CreditCard, ExternalLink, FileSignature,
   FileText, History, Loader2, Receipt, MessageCircle, MessageSquare, Pencil, Phone, PlayCircle, Plus, Printer, ShieldAlert, ShieldCheck, Star, Trash2, Upload, Wallet, XCircle,
   UserRound,
+  Send as SendIcon,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import Modal from './Modal';
@@ -25,7 +27,7 @@ import { tripKmFor, useBreakdownStore } from '../../store/useBreakdownStore';
 import { SwapReadingsFix } from '../breakdowns/SwapPanel';
 import UsagePhases from '../breakdowns/UsagePhases';
 import { bookingTiming, StatusPill } from './BookingCard';
-import { useStore } from '../../store/useStore';
+import { useStore, textFinalBillNow } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { toast } from '../../store/useToast';
 import { printInvoice } from '../../lib/printInvoice';
@@ -147,7 +149,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
     // an owner's fixed-amount car has no Payments tab
     return first === 'payments' && om.hides(b) ? (page ? 'vehicle' : 'overview') : first;
   });
-  const [dialog, setDialog] = useState<null | 'pickup' | 'return' | 'recover' | 'extend' | 'swap' | 'exchange'>(null);
+  const [dialog, setDialog] = useState<null | 'pickup' | 'return' | 'recover' | 'bill' | 'extend' | 'swap' | 'exchange'>(null);
 
   if (!b) return null;
   const vehicle = vehicles.find((v) => v.id === b.vehicleId);
@@ -220,6 +222,16 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
           <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
           <span><b>Do not rent:</b> this customer is flagged{customer.doNotRentReason ? ` — ${customer.doNotRentReason}` : ''}.</span>
         </p>
+      )}
+      {/* the team recorded the return; the final bill is Finance's (lib/billing.ts) */}
+      {isBillPending(b) && (
+        <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-violet-900">
+            <b>Bill to complete</b> — the car came back {b.checklists?.return?.at ? new Date(b.checklists.return.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true }) : ''}
+            {b.checklists?.return?.by ? `, recorded by ${b.checklists.return.by}` : ''} ({waitingText(b.checklists?.return?.at)} ago). {may.pay ? 'Add the final charges and payment, then the customer gets the final bill.' : 'Finance completes the final bill.'}
+          </p>
+          {may.pay && <button type="button" onClick={() => setDialog('bill')} className="rounded-lg bg-violet-700 hover:bg-violet-800 px-3 py-1.5 text-xs font-semibold text-white">Complete the bill</button>}
+        </div>
       )}
       {miss.length > 0 && (
         <div className={`rounded-xl border px-3 ${page ? 'py-2 flex flex-wrap items-center gap-1.5' : 'py-2.5'} ${critical ? 'border-red-200 bg-red-50/70' : 'border-amber-200 bg-amber-50/70'}`}>
@@ -362,7 +374,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
     <>
       {body}
 
-      {(dialog === 'pickup' || dialog === 'return' || dialog === 'recover') && <HandoverModal booking={b} kind={dialog} onClose={() => setDialog(null)} />}
+      {(dialog === 'pickup' || dialog === 'return' || dialog === 'recover' || dialog === 'bill') && <HandoverModal booking={b} kind={dialog} onClose={() => setDialog(null)} />}
       {dialog === 'extend' && <ExtendRentalModal booking={b} onClose={() => setDialog(null)} />}
       {dialog === 'swap' && <SwapVehicleModal booking={b} onClose={() => setDialog(null)} />}
       {dialog === 'exchange' && <ExchangeVehicleModal booking={b} onClose={() => setDialog(null)} />}
@@ -723,6 +735,7 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
   b: Booking; by: string; canPay: boolean; parts: { record: boolean; refund: boolean; deposit: boolean; charges: boolean }; price: ReturnType<typeof priceBreakdown>; commissionPayout?: number; includedKm: number; extraKmRate: number;
 }) {
   const { recordPayment, settleDeposit, addCharge, waiveCharge, vehicles, payFromDeposit } = useStore();
+  const [texting, setTexting] = useState(false);
   const ledger = ledgerOf(b);
   const held = depositHeld(b);
   const overpaid = bookingOverpaid(b);   // paid over the bill and not given back yet
@@ -763,6 +776,14 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
       <div className="flex justify-end">
         <button type="button" onClick={() => { if (!printInvoice(b, vehicles.find((v) => v.id === b.vehicleId))) toast.error('Invoice not opened', 'Allow pop-ups for this site and try again.'); }}
                 className="btn-secondary !py-1.5 text-sm inline-flex items-center gap-1.5"><Printer size={14} /> Print invoice</button>
+        {canPay && b.status === 'Completed' && !isBillPending(b) && !b.checklists?.return?.recovery && (
+          <button type="button" disabled={texting} onClick={async () => {
+            if (!(await askConfirm(`Text the final bill (${rs(price.bill)}${price.due > 0 ? `, balance ${rs(price.due)}` : ', paid in full'}) with the invoice link to ${b.customerName} (${b.customerPhone})?`, { title: 'Text the final bill', confirmLabel: 'Send' }))) return;
+            setTexting(true);
+            const ok = await textFinalBillNow(b.id).finally(() => setTexting(false));
+            if (ok) toast.success('Final bill sent', `${b.customerName} — see the SMS log.`);
+          }} className="btn-secondary !py-1.5 text-sm inline-flex items-center gap-1.5 disabled:opacity-50"><SendIcon size={14} /> {texting ? 'Sending…' : 'Text the final bill'}</button>
+        )}
       </div>
       {/* the whole picture: everything charged, what came off, the final bill, what's paid, and the deposit (kept apart from the bill) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

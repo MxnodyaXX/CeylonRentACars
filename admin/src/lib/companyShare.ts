@@ -14,7 +14,8 @@ import { fixedTermsOn, termsSummary } from './ownerTerms';
  *   per_day      Rs X per day (per trip for hourly hires)
  *   fixed        Rs X for the whole trip
  *
- * It is worked out on the FINAL bill: rent + extra km + every other charge − discount (shareBaseOf).
+ * It is worked out on the FINAL bill: rent + extra km + every other charge − discount (shareBaseOf); a discount taken off
+ * the bill in Edit booking ("Off the bill: Discount given…") counts as a discount.
  * Deductions are not in the base — a part the customer paid for the owner's car already comes off the
  * owner's payout, and one the company carries comes out of the company's share. Nor is a driver fee
  * (a company driver took the car to the customer): that money is passed on to the driver. The commission and the
@@ -35,6 +36,14 @@ export const SHARE_TYPES: { value: ShareType; label: string; sub: string }[] = [
 export const DEFAULT_SHARE: ShareMethod = { type: 'percent_min', value: 15, min: 1000 };
 
 type BaseFields = Pick<Booking, 'totalAmount' | 'charges' | 'extraCharges' | 'discount'>;
+
+/** "Off the bill: Discount given — …" (lib/bookingRecord.ts OFF_BILL_PREFIX): money taken off the PRICE — a discount, the first
+ *  day charged less, rounding — so it comes off the shared income like the Discount field. Other deductions (tyres or
+ *  parts the customer paid for) are not: they come off the owner's payout on their own. */
+const OFF_THE_PRICE = 'Off the bill: ';
+const offPrice = (b: Pick<Booking, 'charges'>) => (b.charges ?? [])
+  .filter((c) => c.status === 'Charged' && c.amount < 0 && (c.note ?? '').startsWith(OFF_THE_PRICE)).reduce((s, c) => s - c.amount, 0);
+
 /** The final bill's income the commission is taken from: rent + charges (extra km, late days, fines…) − discount */
 export function shareBaseOf(b: BaseFields) {
   const charged = (b.charges ?? []).filter((c) => c.status === 'Charged');
@@ -42,13 +51,14 @@ export function shareBaseOf(b: BaseFields) {
   const plus = charged.filter((c) => c.amount > 0 && c.kind !== 'Driver').reduce((s, c) => s + c.amount, 0);
   // an amount typed in Edit booking that matches no listed charge
   const unlisted = (b.extraCharges ?? 0) - charged.reduce((s, c) => s + c.amount, 0);
-  return Math.max(0, (b.totalAmount ?? 0) + plus + Math.max(0, unlisted) - (b.discount ?? 0));
+  return Math.max(0, (b.totalAmount ?? 0) + plus + Math.max(0, unlisted) - (b.discount ?? 0) - offPrice(b));
 }
 /** The parts of that base, for showing how it was worked out */
 export function shareBaseParts(b: BaseFields) {
   const charged = (b.charges ?? []).filter((c) => c.status === 'Charged' && c.amount > 0 && c.kind !== 'Driver');
   const unlisted = (b.extraCharges ?? 0) - (b.charges ?? []).filter((c) => c.status === 'Charged').reduce((s, c) => s + c.amount, 0);
-  return { rent: b.totalAmount ?? 0, charges: charged.reduce((s, c) => s + c.amount, 0) + Math.max(0, unlisted), discount: b.discount ?? 0 };
+  // the discount line covers the Discount field and the discounts taken off the bill ("Off the bill: …")
+  return { rent: b.totalAmount ?? 0, charges: charged.reduce((s, c) => s + c.amount, 0) + Math.max(0, unlisted), discount: (b.discount ?? 0) + offPrice(b) };
 }
 
 const rsN = (n: number) => `Rs ${Math.round(n).toLocaleString('en-LK')}`;

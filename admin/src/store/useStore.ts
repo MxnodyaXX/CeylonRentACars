@@ -31,7 +31,8 @@ import cab1234Img from '../data/CAB-1234.png';
 import { METER_LABEL, kmWithMeter, meterOf } from '../lib/tripKm';
 import { SHOP_PAID_METHOD, bookingCredit, bookingDue } from '../lib/credit';
 import { withoutOlder } from '../lib/recordsFrom';
-import { depositHeld, openingPayments } from '../lib/bookingRecord';
+import { depositHeld, openingPayments, priceBreakdown, rs } from '../lib/bookingRecord';
+import { isBillPending } from '../lib/billing';
 import { reportError } from '../lib/errorReport';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -119,26 +120,67 @@ const sync = (fn: () => PromiseLike<unknown>) => {
  * records mustn't text old customers), or a booking already texted (its History says so).
  */
 export const COMPLETED_TEXT_NOTE = 'Rental completed text sent to the customer';
+export const RETURN_TEXT_NOTE = 'Vehicle received text sent to the customer';
 const completedTexted = new Set<string>();
-export function shouldTextCompleted(b: Booking, today = new Date()): boolean {
-  if (b.status !== 'Completed' || b.checklists?.return?.recovery) return false;
+const receivedTexted = new Set<string>();
+/** the final bill goes out once a rental is completed and its bill is done (not while Finance still has to finish it) */
+/**  recentOnly: only for a trip that ended in the last week — when a booking is set to Completed by hand (Edit booking,
+ *  tidying up old records). The return form and a completed bill always text: the car really just came in. */
+export function shouldTextCompleted(b: Booking, today = new Date(), recentOnly = true): boolean {
+  if (b.status !== 'Completed' || b.checklists?.return?.recovery || isBillPending(b)) return false;
   if ((b.activity ?? []).some((a) => a.text.startsWith(COMPLETED_TEXT_NOTE))) return false;
+  return !recentOnly || endedThisWeek(b, today);
+}
+const endedThisWeek = (b: Booking, today = new Date()) => {
   const weekAgo = new Date(today.getTime() - 7 * 864e5).toLocaleDateString('en-CA');
   return (b.endDate ?? '') >= weekAgo || (b.returnAt ?? '').slice(0, 10) >= weekAgo;
+};
+const carName = (id: string) => { const v = useStore.getState().vehicles.find((x) => x.id === id); return v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : 'your vehicle'; };
+const optInOf = (phone: string) => useStore.getState().customers.find((c) => c.phone === phone)?.smsOptIn;
+
+/** the final bill to the customer — with a link to the invoice PDF when it can be made.
+ *  force: sent by hand from the booking (also again) — only a bill still pending or a recovered car are refused */
+async function sendFinalBill(id: string, opts: { recentOnly?: boolean; force?: boolean } = {}) {
+  const st = useStore.getState();
+  const b = st.bookings.find((x) => x.id === id);
+  if (!b) return false;
+  if (opts.force ? (b.status !== 'Completed' || isBillPending(b) || !!b.checklists?.return?.recovery) : !shouldTextCompleted(b, new Date(), opts.recentOnly ?? true)) {
+    // set to Completed by hand for a trip that ended a while ago: say so, rather than skip it without a word
+    if (!opts.force && shouldTextCompleted(b, new Date(), false)) {
+      toast.info('No text sent to the customer', 'This trip ended over a week ago. To send the final bill anyway: the booking → Payments → "Text the final bill".');
+    }
+    return false;
+  }
+  const v = st.vehicles.find((x) => x.id === b.vehicleId);
+  const p = priceBreakdown(b, v);
+  const invoice = supabaseEnabled ? await import('../lib/printInvoice').then((m) => m.invoicePdfLink(b, v)).catch(() => null) : null;
+  const ok = await sendSms(b.customerPhone, smsTemplates.rentalCompleted(b.customerName, carName(b.vehicleId), p.bill, p.paid, p.due, invoice ?? undefined),
+    { category: 'rentalCompleted', role: 'customer', relatedId: id, optIn: optInOf(b.customerPhone), transactional: true });
+  if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: `${COMPLETED_TEXT_NOTE}: final bill ${rs(p.bill)}${p.due > 0 ? `, balance ${rs(p.due)}` : ', paid in full'}${invoice ? ', with the invoice link' : ''}` });
+  return ok;
 }
-function textRentalCompleted(id: string) {
+/** "Text the final bill" on a booking: sent now, also again */
+export const textFinalBillNow = (id: string) => sendFinalBill(id, { force: true });
+/** a few seconds after the rental is completed, so a payment taken in the same save is in the bill */
+function textRentalCompleted(id: string, fromReturn = false) {
   if (completedTexted.has(id)) return;
   completedTexted.add(id);
-  setTimeout(() => {
-    const st = useStore.getState();
-    const b = st.bookings.find((x) => x.id === id);
-    if (!b || !shouldTextCompleted(b)) return;
-    const v = st.vehicles.find((x) => x.id === b.vehicleId);
-    const optIn = st.customers.find((c) => c.phone === b.customerPhone)?.smsOptIn;
-    void sendSms(b.customerPhone, smsTemplates.rentalCompleted(b.customerName, v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : 'your vehicle', bookingDue(b)),
-      { category: 'rentalCompleted', role: 'customer', relatedId: id, optIn, transactional: true })
-      .then((ok) => { if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: COMPLETED_TEXT_NOTE }); });
-  }, 4000);
+  setTimeout(() => { void sendFinalBill(id, { recentOnly: !fromReturn }); }, 4000);
+}
+/** the team recorded the return; Finance completes the bill — the customer hears the car is back, Finance is alerted */
+function textReturnReceived(id: string, by: string) {
+  if (receivedTexted.has(id)) return;
+  receivedTexted.add(id);
+  const st = useStore.getState();
+  const b = st.bookings.find((x) => x.id === id);
+  if (!b) return;
+  const at = b.checklists?.return?.at;
+  const when = at ? new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true }) : 'today';
+  void sendSms(b.customerPhone, smsTemplates.returnReceived(b.customerName, carName(b.vehicleId), when),
+    { category: 'returnReceived', role: 'customer', relatedId: id, optIn: optInOf(b.customerPhone), transactional: true })
+    .then((ok) => { if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: RETURN_TEXT_NOTE }); });
+  st.addNotification({ type: 'General', relatedId: id, title: 'Bill to complete',
+    message: `${b.customerName} returned ${carName(b.vehicleId)} — recorded by ${by}. Complete the final bill (Handovers → Bills to complete).` });
 }
 
 export const useStore = create<AppState>()(
@@ -1366,6 +1408,15 @@ export const useStore = create<AppState>()(
         return null;
       },
 
+      completeBill: (id, by) => {
+        const b = get().bookings.find((x) => x.id === id);
+        const ret = b?.checklists?.return;
+        if (!b || !ret) return;
+        get().logBookingActivity(id, { by, type: 'Payment', text: `Final bill completed by ${by}` },
+          { checklists: { ...(b.checklists ?? {}), return: { ...ret, billPending: false, billedAt: now(), billedBy: by } } });
+        textRentalCompleted(id, true);
+      },
+
       setDriverPaid: (id, chargeId, paid, by) => {
         const b = get().bookings.find((x) => x.id === id);
         const c = b?.charges?.find((x) => x.id === chargeId);
@@ -1588,7 +1639,9 @@ export const useStore = create<AppState>()(
         sync(() => db.updateVehicle(b.vehicleId, vehicleUpdates));
         if (list.recovery) toast.warning('Vehicle recovered', `${b.customerName}'s rental is closed as Recovered.`);
         else toast.success(kind === 'pickup' ? 'Rental started' : 'Rental completed', `${b.customerName}: ${text.toLowerCase()}.`);
-        if (kind === 'return' && !list.recovery && b.status !== 'Completed') textRentalCompleted(id);
+        if (kind === 'return' && !list.recovery && b.status !== 'Completed') {
+          if (list.billPending) textReturnReceived(id, list.by); else textRentalCompleted(id, true);
+        }
       },
 
       // Settle a customer's credit due — what is still owed on it has been collected: it goes into the

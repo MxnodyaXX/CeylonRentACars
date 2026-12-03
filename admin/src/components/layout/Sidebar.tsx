@@ -10,6 +10,7 @@ import { useStore } from '../../store/useStore';
 import { useWhatsAppUnread } from '../../lib/whatsappInbox';
 import { useAuthStore } from '../../store/useAuthStore';
 import { canOpen } from '../../lib/access';
+import { isBillPending } from '../../lib/billing';
 import { useAmountsOff, useOwnerAmounts } from '../../lib/ownerMoney';
 import { jobLabel } from '../../lib/staffRoles';
 
@@ -96,6 +97,9 @@ export default function Sidebar() {
   );
   const draftCount  = useStore((s) => s.drafts.length);
   const waUnread    = useWhatsAppUnread();
+  // returns waiting for the final bill — counted for the people who complete bills (lib/billing.ts)
+  const billsPage   = canOpen('/payment-checks') ? '/payment-checks' : '/handovers';
+  const billCount   = useStore((s) => (currentUser?.role !== 'staff' || useAuthStore.getState().can('canTakePayments') ? s.bookings.filter(isBillPending).length : 0));
 
   const [expanded, setExpanded] = useState(readExpanded);
   const [openGroups, setOpenGroups] = useState<string[]>(readOpenGroups);
@@ -161,8 +165,8 @@ export default function Sidebar() {
 
   const renderItem = ({ to, icon: Icon, label }: Link) => {
     const active = isActive(to, location.pathname);
-    const count  = to === '/notifications' ? unread : to === '/incomplete' ? draftCount : to === '/messages' ? waUnread : 0;
-    const countColor = to === '/incomplete' ? 'bg-amber-500' : to === '/messages' ? 'bg-emerald-600' : 'bg-brand-500';
+    const count  = to === '/notifications' ? unread : to === '/incomplete' ? draftCount : to === '/messages' ? waUnread : to === billsPage ? billCount : 0;
+    const countColor = to === '/incomplete' ? 'bg-amber-500' : to === '/messages' ? 'bg-emerald-600' : to === billsPage ? 'bg-violet-600' : 'bg-brand-500';
     return (
       <NavLink
         key={to}
@@ -299,7 +303,7 @@ export default function Sidebar() {
         >
           {mobileLinks.map(({ to, icon: Icon, label }) => {
             const active = isActive(to, location.pathname);
-            const count  = to === '/notifications' ? unread : to === '/incomplete' ? draftCount : to === '/messages' ? waUnread : 0;
+            const count  = to === '/notifications' ? unread : to === '/incomplete' ? draftCount : to === '/messages' ? waUnread : to === billsPage ? billCount : 0;
             return (
               <NavLink key={to} to={to} aria-label={label} data-active={active || undefined}
                        className={clsx(

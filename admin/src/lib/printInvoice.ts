@@ -5,9 +5,10 @@
    ===================================================================== */
 import type { Booking, Vehicle } from '../types';
 import { bookingNo, depositHeld, ledgerOf, priceBreakdown, rs } from './bookingRecord';
+import { isBillPending } from './billing';
 import { earlierKm } from './exchange';
 import { tripKmProvider } from './tripKm';
-import { agreementHtml, agreementValues, loadAgreementTemplate } from './agreementTemplate';
+import { agreementHtml, agreementValues, invoiceTemplateFor } from './agreementTemplate';
 import { useAuthStore } from '../store/useAuthStore';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -91,17 +92,59 @@ export function invoiceHtml(b: Booking, vehicle?: Vehicle): string {
 </body></html>`;
 }
 
+/** A completed rental with nothing left for the customer to pay: its invoice is a reprint of a paid bill, and carries the
+ *  "System reprint · Paid in full" stamp (public/img/paidInFull.png). Not while the bill is still pending. */
+export function isPaidInFull(b: Booking, vehicle?: Vehicle): boolean {
+  return b.status === 'Completed' && !isBillPending(b) && priceBreakdown(b, vehicle).due <= 0;
+}
+
+/** the stamp over the page (absolute — on the first page of a design, or over the built-in invoice) */
+const stampSrc = () => `${typeof location !== 'undefined' ? location.origin : ''}/img/paidInFull.png`;
+export function withPaidStamp(html: string): string {
+  const src = stampSrc();
+  const img = (pos: string) => `<img class="paid-stamp" src="${src}" alt="Paid in full — system reprint" style="position:absolute;${pos};width:50mm;transform:translate(-50%,-50%) rotate(-12deg);opacity:.9;z-index:50;pointer-events:none">`;
+  // a design: on its first page, lower left — under the "Payment Summary" heading, beside the summary figures
+  if (/<section class="page"[^>]*>/.test(html)) return html.replace(/(<section class="page"[^>]*>)/, `$1${img('left:21%;top:74%')}`);
+  // the built-in invoice: left of the totals
+  return html.replace(/<body>/, `<body style="position:relative">${img('left:32%;top:113mm')}`);
+}
+
+/** The invoice's HTML: the design made in Settings → Invoice design when one is saved, else the built-in invoice —
+ *  stamped "Paid in full" when the rental is completed and fully paid */
+export async function designedInvoiceHtml(b: Booking, vehicle?: Vehicle): Promise<string> {
+  // the template chosen for this booking's case (customer owes / we owe the customer), else the invoice in use
+  const t = await invoiceTemplateFor(b, vehicle).catch(() => null);
+  const paid = isPaidInFull(b, vehicle);
+  if (t && t.pages.length) {
+    // a design with a payment summary: the stamp sits on the summary (and moves with it); otherwise over the page
+    const onSummary = paid && t.elements.some((e) => e.kind === 'summaryTable');
+    const values = { ...agreementValues(b, vehicle, { staff: useAuthStore.getState().currentUser?.name ?? '' }), ...(onSummary ? { paidStamp: stampSrc() } : {}) };
+    const html = agreementHtml(t, values, `${invoiceNo(b)} — ${b.customerName}`);
+    return paid && !onSummary ? withPaidStamp(html) : html;
+  }
+  const html = invoiceHtml(b, vehicle);
+  return paid ? withPaidStamp(html) : html;
+}
+
+/** The invoice as a PDF in the private receipts store, and a private link to it (30 days) for the customer —
+ *  the designed invoice when one is set up, otherwise the built-in one. null when it can't be made (offline, no access). */
+export async function invoicePdfLink(b: Booking, vehicle?: Vehicle): Promise<string | null> {
+  try {
+    const { captureReceiptAsPdf, uploadReceiptPdf } = await import('./printReceipt');
+    const pdf = await captureReceiptAsPdf(await designedInvoiceHtml(b, vehicle));
+    return pdf ? await uploadReceiptPdf(b.id, pdf) : null;
+  } catch (e) {
+    console.warn('[invoice] PDF link not made:', e);
+    return null;
+  }
+}
+
 /** Opens the invoice in a print window (print or save as PDF): the designed invoice (Settings → Invoice design)
  *  when one is set up, otherwise the built-in one. The window opens straight away (inside the click). */
 export function printInvoice(b: Booking, vehicle?: Vehicle) {
   const w = window.open('', '_blank', 'width=820,height=1100');
   if (!w) return false;
   w.document.write('<p style="font-family:Arial,sans-serif;padding:24px;color:#555">Preparing the invoice…</p>');
-  loadAgreementTemplate(false, 'invoice').catch(() => null).then((t) => {
-    const html = t && t.pages.length
-      ? agreementHtml(t, agreementValues(b, vehicle, { staff: useAuthStore.getState().currentUser?.name ?? '' }), `${invoiceNo(b)} — ${b.customerName}`)
-      : invoiceHtml(b, vehicle);
-    w.document.open(); w.document.write(html); w.document.close();
-  });
+  void designedInvoiceHtml(b, vehicle).then((html) => { w.document.open(); w.document.write(html); w.document.close(); });
   return true;
 }

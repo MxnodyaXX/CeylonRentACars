@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Copy, Landmark, RefreshCw, ShieldCheck, Undo2, XCircle } from 'lucide-react';
 import Header from '../components/layout/Header';
+import BillsToComplete from '../components/ui/BillsToComplete';
 import Modal from '../components/ui/Modal';
 import Select from '../components/ui/Select';
 import { useAuthStore } from '../store/useAuthStore';
@@ -58,11 +59,13 @@ export default function PaymentChecks() {
     catch (e) { toast.error('Not recorded', eagError(e).message); } finally { setBusy(false); }
   };
 
-  if (!eagEnabled) return <div><Header title="Payment checks" /><p className="card text-sm text-navy-500">Needs the live database — not available in demo mode.</p></div>;
+  if (!eagEnabled) return <div><Header title="Payment checks" /><BillsToComplete /><p className="card text-sm text-navy-500">Advance checks need the live database — not available in demo mode.</p></div>;
 
   return (
     <div>
       <Header title="Payment checks" subtitle="Verify advances against the bank or cash box before any booking is confirmed" />
+      {/* returns the team recorded — the final bill is Finance's */}
+      <BillsToComplete />
       <div className="flex flex-wrap gap-2 mb-4">
         <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold bg-white border border-navy-100 text-navy-700"><RefreshCw size={14} /> Refresh</button>
         {canRecord && <button type="button" onClick={() => setRec({ amount: '', account: '', reference: '', at: new Date().toISOString().slice(0, 16), note: '' })}

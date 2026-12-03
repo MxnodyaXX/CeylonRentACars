@@ -5,6 +5,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { BookingCard } from '../components/ui/BookingCard';
 import BookingDetailsModal from '../components/ui/BookingDetailsModal';
 import HandoverModal from '../components/ui/HandoverModal';
+import BillsToComplete from '../components/ui/BillsToComplete';
 import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { sendRentalSummary } from '../utils/email';
@@ -236,6 +237,9 @@ export default function Handovers() {
           </button>
         ))}
       </div>
+
+      {/* returns the team recorded — Finance completes the final bill */}
+      <BillsToComplete />
 
       {/* ── Active Bookings ── */}
       {tab === 'active' && (

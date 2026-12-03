@@ -415,6 +415,11 @@ export interface HandoverChecklist {
   notes?: string;
   /** Set when the company took the vehicle back (non-payment, fraud…) — the booking shows as "Recovered" */
   recovery?: VehicleRecovery;
+  /** the return was recorded by someone who doesn't handle money (Fleet): the rental is complete, Finance completes the
+   *  bill (lib/billing.ts) — then billedAt / billedBy are set */
+  billPending?: boolean;
+  billedAt?: string;
+  billedBy?: string;
 }
 
 export type RecoveryReason = 'Non-payment' | 'Fraud / false details' | 'Agreement broken' | 'Misuse / unsafe use' | 'Not returned on time' | 'Other';
@@ -899,6 +904,8 @@ export interface AppState {
   waiveCharge: (id: string, chargeId: string, by: string) => void;
   /** a driver fee paid to the driver (or, with no method, marked unpaid again) */
   setDriverPaid: (id: string, chargeId: string, paid: { on: string; method: string } | null, by: string) => void;
+  /** Finance has completed the bill of a return the team recorded: marked billed, and the customer gets the final bill */
+  completeBill: (id: string, by: string) => void;
   /** "the customer says they paid" — for Finance to record (Payment checks) */
   reportPayment: (id: string, r: Pick<PaymentReport, 'kind' | 'amount' | 'method' | 'reference' | 'note'>, by: string) => void;
   /** Finance: record a reported payment in the payment log (into an account), or mark it not received */
