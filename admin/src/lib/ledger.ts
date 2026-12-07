@@ -76,6 +76,27 @@ const carOf = (d: Books, id?: string) => { const v = d.vehicles.find((x) => x.id
 export const isDuplicate = (b: Booking) => b.status === 'Cancelled'
   && (b.activity ?? []).some((a) => a.type === 'Cancelled' && /^Duplicate/i.test(a.text));
 
+/**
+ * The books from their start date (Company accounts → Accounts → Settings): everything before it is left out —
+ * bookings taken before it (and their payments, deposits, owner shares), vehicle and company expenses, owner payouts
+ * and transfers dated before it. Nothing is deleted; clearing the date brings it all back.
+ */
+export function fromBooksStart(d: Books): Books {
+  const s = d.settings.booksFrom;
+  if (!s) return d;
+  const bookings = d.bookings.filter((b) => day(b.createdAt) >= s);
+  const ids = new Set(bookings.map((b) => b.id));
+  return {
+    ...d, bookings, from: d.from > s ? d.from : s,
+    commissions: d.commissions.filter((c) => ids.has(c.bookingId)),
+    expenses: d.expenses.filter((e) => e.date >= s),
+    settlements: d.settlements.filter((x) => day(x.paidAt) >= s),
+    companyExpenses: d.companyExpenses.filter((e) => (e.paidOn ?? e.date) >= s),
+    transfers: d.transfers.filter((t) => t.date >= s),
+    accounts: d.accounts.map((a) => (a.openingDate < s ? { ...a, openingDate: s } : a)),
+  };
+}
+
 export function buildLedger(d: Books): LedgerEntry[] {
   const out: LedgerEntry[] = [];
   d.bookings.forEach((b) => {

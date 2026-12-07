@@ -16,7 +16,7 @@ import { isBillPending } from './billing';
 
 export interface SmsRow { category: string | null; status: string; message: string; created_at: string; error: string | null; recipient_role?: string | null }
 
-export type StepKind = 'confirmation' | 'payment' | 'started' | 'received' | 'final';
+export type StepKind = 'confirmation' | 'payment' | 'cheque' | 'started' | 'received' | 'final';
 export interface MessageStep {
   id: string;
   kind: StepKind;
@@ -31,7 +31,7 @@ export interface MessageStep {
   row?: SmsRow;
   /** no log row, but the booking's history says it went */
   fromHistory?: string;
-  /** a payment step: the payment's entry id */
+  /** a payment step: the payment's entry id; a cheque step: the cheque's id (booking.paymentReports) */
   entryId?: string;
 }
 
@@ -65,7 +65,7 @@ export function messageSteps(b: Booking, vehicle: Vehicle | undefined, allRows: 
     doc: 'Booking confirmation PDF', row: pick(ofCat(rows, 'bookingConfirmation')) });
 
   // payments: each one matched to the first text after it that names its amount or receipt number
-  const payRows = ofCat(rows, 'paymentReceived', 'paymentReceipt').sort((a, c) => a.created_at.localeCompare(c.created_at));
+  const payRows = ofCat(rows, 'paymentReceived', 'paymentReceipt', 'chequeCleared').sort((a, c) => a.created_at.localeCompare(c.created_at));
   const used = new Set<SmsRow>();
   const pays = ledgerOf(b).filter((p) => hasReceipt(p) && p.kind !== 'Deposit received');
   pays.forEach((p: PaymentEntry) => {
@@ -73,13 +73,26 @@ export function messageSteps(b: Booking, vehicle: Vehicle | undefined, allRows: 
     const after = new Date(p.at).getTime() - 10 * 60_000;
     const mine = payRows.filter((x) => !used.has(x) && new Date(x.created_at).getTime() >= after
       && ((r && x.message.includes(r.receiptNo)) || amountTexts(p.amount).some((t) => x.message.includes(t))));
-    const row = pick(mine);
+    // taken at the pickup: the customer was told in the "rental started" text, with the handover receipt
+    const row = pick(mine) ?? (p.atPickup ? pick(ofCat(rows, 'vehicleHandedOver')) : undefined);
     mine.forEach((x) => used.add(x));
     const back = p.kind === 'Refund' || p.kind === 'Deposit returned';
     steps.push({ id: `pay-${p.id}`, kind: 'payment', entryId: p.id,
       label: `${back ? (p.kind === 'Refund' ? 'Refund' : 'Deposit returned') : p.kind === 'Advance' ? 'Advance' : 'Payment'} Rs ${p.amount.toLocaleString()}`,
-      when: `${new Date(p.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · ${p.method}${back ? ' · not texted by itself' : ''}`,
+      when: `${new Date(p.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · ${p.method}${back ? ' · not texted by itself' : ''}${p.atPickup && !mine.length ? ' · told in the rental started text' : ''}`,
       doc: r ? `Receipt ${r.receiptNo}` : undefined, row });
+  });
+
+  // cheques: "received — pending clearance", one text each
+  const chequeRows = ofCat(rows, 'chequeReceived').sort((a, c) => a.created_at.localeCompare(c.created_at));
+  const usedC = new Set<SmsRow>();
+  (b.paymentReports ?? []).filter((r) => r.method === 'Cheque').forEach((c) => {
+    const after = new Date(c.at).getTime() - 10 * 60_000;
+    const mine = chequeRows.filter((x) => !usedC.has(x) && new Date(x.created_at).getTime() >= after && amountTexts(c.amount).some((t) => x.message.includes(t)));
+    mine.forEach((x) => usedC.add(x));
+    const state = c.status === 'reported' ? 'pending clearance' : c.status === 'recorded' ? 'cleared' : 'not cleared';
+    steps.push({ id: `chq-${c.id}`, kind: 'cheque', entryId: c.id, label: `Cheque Rs ${c.amount.toLocaleString()} received`,
+      when: `${new Date(c.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}${c.chequeNo ? ` · no. ${c.chequeNo}` : ''} · ${state}`, row: pick(mine) });
   });
 
   const pickedUp = !!b.checklists?.pickup || b.status === 'Ongoing' || b.status === 'Completed';

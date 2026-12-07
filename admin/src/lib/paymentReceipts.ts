@@ -75,7 +75,7 @@ function handoverGroup(b: Booking, list: PaymentEntry[], p: PaymentEntry) {
 
 export function methodOf(method: string): ReceiptMethod {
   if (/cash/i.test(method)) return 'cash';
-  if (/bank|transfer|deposit slip|cheque|check/i.test(method)) return 'bank';
+  if (/bank|transfer|deposit slip/i.test(method)) return 'bank';
   if (/card|visa|master|amex/i.test(method)) return 'card';
   return 'other';
 }

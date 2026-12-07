@@ -7,6 +7,7 @@ import { supabase, supabaseEnabled } from './supabase';
 import { bookingBill, bookingDue, bookingOverpaid, bookingPaid } from './credit';
 import { UNIT, RentalType } from './rentalPeriod';
 import { fullDayRate, partDayText } from './partDay';
+import { smsTemplates } from './smsTemplates';
 import type { ActivityEntry, Booking, ExtraCharge, PaymentEntry, Vehicle } from '../types';
 
 /** Human booking number for calls, receipts and WhatsApp: CRC-2026-K3F9 */
@@ -388,10 +389,8 @@ export function customerDetailsMessage(b: Booking, items: string[], via: 'whatsa
   }
   const photos = items.some((i) => i.startsWith('a photo'));
   const text = items.filter((i) => !i.startsWith('a photo'));
-  return `Dear ${b.customerName}, for your Ceylon Rent A Cars booking ${ref}`
-    + (text.length ? ` please reply with: ${text.join('; ')}.` : ' we need copies of your documents.')
-    + (photos ? ' Please WhatsApp photos of your NIC/passport and licence to 071 733 3313.' : '')
-    + ' Thank you.';
+  // the SMS wording is in Settings → SMS templates (customerDetailsRequest)
+  return smsTemplates.customerDetailsRequest(b.customerName, ref, text.join('; '), photos ? 'NIC/passport and licence' : '');
 }
 
 /** Status to show: a booking the company took back (non-payment, fraud…) reads "Recovered", not "Completed" */

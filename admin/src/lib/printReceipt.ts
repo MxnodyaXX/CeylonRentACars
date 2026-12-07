@@ -341,8 +341,7 @@ export async function uploadReceiptPdf(bookingId: string, blob: Blob): Promise<s
 /** the booking confirmation text (also the booking → Messages preview) */
 export function bookingConfirmationText(booking: Booking, vehicle: Vehicle | undefined, receiptUrl?: string | null) {
   const vehicleLabel = vehicle ? `${vehicle.brand} ${vehicle.model}` : 'your vehicle';
-  const baseMsg = smsTemplates.bookingConfirmation(booking.customerName, vehicleLabel, booking.startDate, booking.endDate, booking.totalAmount ?? 0);
-  return receiptUrl ? `${baseMsg}\n\nView your booking confirmation receipt:\n${receiptUrl}` : baseMsg;
+  return smsTemplates.bookingConfirmation(booking.customerName, vehicleLabel, booking.startDate, booking.endDate, booking.totalAmount ?? 0, receiptUrl ?? undefined);
 }
 
 /** Called at booking confirmation time (and from the booking → Messages): generates the PDF, uploads it, sends SMS + email.

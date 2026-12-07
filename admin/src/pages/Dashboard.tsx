@@ -19,6 +19,7 @@ import { useSettlements } from '../lib/settlements';
 import { useCompanyFinance } from '../lib/companyFinance';
 import {
   balances, buildLedger, checks, heldForOthers, monthlyTrend, periodFigures, profitRows, receivables, staleShares, utilisation, type Books,
+  fromBooksStart,
 } from '../lib/ledger';
 import { payoutDate, dueMonth } from '../lib/settlements';
 import type { Booking } from '../types';
@@ -68,10 +69,10 @@ function CompanyDashboard({ admin, staff, can, name }: { admin: boolean; staff: 
   const monthName = n.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
   const periodText = `1 – ${new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate()} ${n.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}`;
 
-  const books: Books = useMemo(() => companyBooks({
+  const books: Books = useMemo(() => fromBooksStart(companyBooks({
     bookings: st.bookings, commissions: st.commissions, expenses: st.expenses, vehicles: st.vehicles, owners: st.owners,
     settlements: settle.list, accounts: fin.accounts, companyExpenses: fin.expenses, transfers: fin.transfers, settings: fin.settings, from: settle.from,
-  }), [st.bookings, st.commissions, st.expenses, st.vehicles, st.owners, settle.list, settle.from, fin.accounts, fin.expenses, fin.transfers, fin.settings]);
+  })), [st.bookings, st.commissions, st.expenses, st.vehicles, st.owners, settle.list, settle.from, fin.accounts, fin.expenses, fin.transfers, fin.settings]);
   const ledger = useMemo(() => buildLedger(books), [books]);
   const f = useMemo(() => periodFigures(books, ledger, start, end, admin), [books, ledger, start, end, admin]);
   const bal = useMemo(() => balances(books, ledger), [books, ledger]);
@@ -108,11 +109,11 @@ function CompanyDashboard({ admin, staff, can, name }: { admin: boolean; staff: 
   if (money) {
     const unpaid = rec.done.filter((x) => x.days > 7);
     if (unpaid.length) attention.push({ level: 'red', to: '/accounts', count: unpaid.length, text: <>Finished trips still unpaid after 7 days — {rs(unpaid.reduce((s, x) => s + x.due, 0))}</> });
-    const deps = live.filter((b) => b.status === 'Completed' && depositHeld(b) > 0);
+    const deps = books.bookings.filter((b) => b.status === 'Completed' && depositHeld(b) > 0);   // in the books (from the books start date)
     if (deps.length) attention.push({ level: 'amber', to: '/accounts', count: deps.length, text: <>Deposits still held on finished trips — {rs(deps.reduce((s, b) => s + depositHeld(b), 0))} to return or settle</> });
     const stale = staleShares(books).filter((x) => x.check.fixable);
     if (stale.length) attention.push({ level: 'amber', to: '/accounts', count: stale.length, text: <>Commission / owner share out of date — fix in Company accounts → Other rental income</> });
-    checks(books, ledger, payoutDate(dueMonth(), settle.payoutDay))
+    checks(books, ledger, payoutDate(dueMonth(new Date(), books.settings.booksFrom), settle.payoutDay))
       .filter((c) => !/unpaid after 7 days|Deposits still held|out of date/i.test(c.text))
       .forEach((c) => attention.push({ level: c.level === 'warn' ? 'amber' : 'grey', to: /expenses with no/i.test(c.text) ? '/expenses' : /payouts/i.test(c.text) ? '/settlements' : /no company commission/i.test(c.text) ? '/settlements' : '/accounts', count: c.count, text: c.text }));
   }

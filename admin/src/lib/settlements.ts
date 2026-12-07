@@ -271,8 +271,14 @@ export const useSettlements = create<SettlementState>()((set, get) => ({
   },
 }));
 
-/** The month to pay now: last month (payouts for a month are made in the next one) */
-export const dueMonth = (today = new Date()) => shiftPeriod(periodOf(today), -1);
+/** The month to pay now: last month (payouts for a month are made in the next one) — never a month wholly before the books start */
+export const dueMonth = (today = new Date(), booksFrom?: string) => {
+  const p = shiftPeriod(periodOf(today), -1);
+  return booksFrom && periodEnd(p) < booksFrom ? booksFrom.slice(0, 7) : p;
+};
+/** a statement in the books: any of its lines on or after the books start date (none set: all) */
+export const statementInBooks = (s: OwnerSettlement, booksFrom?: string) =>
+  !booksFrom || s.lines.some((l) => l.date >= booksFrom) || (!s.lines.length && periodEnd(s.period) >= booksFrom);
 
 /** "5 November 2026" — the payout date for a month */
 export const payoutDate = (period: string, day: number) => {

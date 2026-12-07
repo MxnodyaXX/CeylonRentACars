@@ -7,7 +7,7 @@
    ===================================================================== */
 import { supabase, supabaseEnabled } from './supabase';
 import { db } from './db';
-import { sendSms } from './sms';
+import { sendSms, smsTemplates } from './sms';
 import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { missingForApproval } from './partnerVerification';
@@ -83,14 +83,11 @@ const sms = (a: PartnerApplication, text: string) =>
   sendSms(localPhone(a.phone), text, { category: 'partnerApplication', role: 'owner', relatedId: a.id, transactional: true });
 
 export const partnerSms = {
-  needsInfo: (a: PartnerApplication, ask: string) =>
-    sms(a, `Ceylon Rent A Cars: about your vehicle ${a.vehicleNumber} (${a.id}) we need: ${ask}. Please reply at ceylonrentacars.com/list-your-vehicle`),
-  rejected: (a: PartnerApplication) =>
-    sms(a, `Ceylon Rent A Cars: thank you for applying to list ${a.vehicleNumber} (${a.id}). We can't accept it at this time. Details: ceylonrentacars.com/list-your-vehicle`),
+  // the wording is in Settings → SMS templates (partnerNeedsInfo / partnerRejected / partnerApproved)
+  needsInfo: (a: PartnerApplication, ask: string) => sms(a, smsTemplates.partnerNeedsInfo(a.vehicleNumber, a.id, ask)),
+  rejected: (a: PartnerApplication) => sms(a, smsTemplates.partnerRejected(a.vehicleNumber, a.id)),
   approved: (a: PartnerApplication, login?: { username: string; password: string }) =>
-    sms(a, `Ceylon Rent A Cars: your vehicle ${a.vehicleNumber} is approved — welcome aboard!${login
-      ? ` Owner account: ${window.location.origin} Username: ${login.username} Temporary password: ${login.password} (change it when you sign in).`
-      : ' You can see it in your owner account.'}`),
+    sms(a, smsTemplates.partnerApproved(a.vehicleNumber, login ? { site: window.location.origin, ...login } : undefined)),
 };
 
 /** Bank details the owner gave on the check call (free text: "BOC Panadura" / "1234567 — N. Perera") */

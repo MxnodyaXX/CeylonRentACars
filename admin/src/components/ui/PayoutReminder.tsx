@@ -4,17 +4,23 @@ import { CalendarClock, ChevronRight } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { rs } from '../../lib/bookingRecord';
-import { dueMonth, linesFor, payoutDate, periodLabel, totalsOf, useSettlements } from '../../lib/settlements';
+import { dueMonth, linesFor, payoutDate, periodLabel, statementInBooks, totalsOf, useSettlements } from '../../lib/settlements';
+import { beforeBooks, useBooksFrom } from '../../lib/companyFinance';
 
 /** Dashboard reminder for Brian and Finance: owner payouts due soon / overdue, and approvals waiting */
 export default function PayoutReminder() {
   const { isAdmin, currentUser, can } = useAuthStore();
   const finance = isAdmin() || (currentUser?.role === 'staff' && can('canViewFinance'));
-  const { bookings, commissions, expenses, vehicles, owners } = useStore();
-  const { list, payoutDay, from, refresh } = useSettlements();
+  const { bookings: allBookings, commissions, expenses, vehicles, owners } = useStore();
+  const { list: allList, payoutDay, from: payoutsFrom, refresh } = useSettlements();
+  // from the books start date (Company accounts) — older bookings and statements are not counted
+  const booksFrom = useBooksFrom();
+  const from = booksFrom && booksFrom > payoutsFrom ? booksFrom : payoutsFrom;
+  const bookings = useMemo(() => allBookings.filter((b) => !beforeBooks(b.createdAt, booksFrom)), [allBookings, booksFrom]);
+  const list = useMemo(() => allList.filter((s) => statementInBooks(s, booksFrom)), [allList, booksFrom]);
   useEffect(() => { if (finance) refresh(); }, [finance, refresh]);
 
-  const period = dueMonth();
+  const period = dueMonth(new Date(), booksFrom);
   const due = payoutDate(period, payoutDay);
   const info = useMemo(() => {
     const data = { bookings, commissions, expenses, vehicles, owners };

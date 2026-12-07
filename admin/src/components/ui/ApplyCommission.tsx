@@ -9,6 +9,7 @@ import { mainCommission } from '../../lib/exchange';
 import { companyShareOf, shareBaseOf, shareWorking, useCompanyShare } from '../../lib/companyShare';
 import { completedOn, useSettlements } from '../../lib/settlements';
 import { askConfirm } from '../../lib/dialog';
+import { beforeBooks, useBooksFrom } from '../../lib/companyFinance';
 
 const rs = (n: number) => `Rs ${Math.round(n).toLocaleString('en-LK')}`;
 
@@ -24,6 +25,7 @@ export default function ApplyCommission() {
   const by = useAuthStore((s) => s.currentUser?.name ?? 'Admin');
   const method = useCompanyShare((s) => s.method);
   const from = useSettlements((s) => s.from);
+  const booksFrom = useBooksFrom();   // bookings taken before the books start date are left alone
   const [open, setOpen] = useState(false);
   const [dropFees, setDropFees] = useState(true);
   const [skip, setSkip] = useState<Record<string, boolean>>({});
@@ -31,7 +33,7 @@ export default function ApplyCommission() {
 
   const share = { companyShareType: method.type, companyShareValue: method.value, companyShareMin: method.type === 'percent_min' ? method.min : undefined };
   const rows = useMemo(() => bookings.filter((b) => {
-    if (b.companyShareType || b.status === 'Cancelled' || b.exchanges?.length) return false;
+    if (b.companyShareType || b.status === 'Cancelled' || b.exchanges?.length || beforeBooks(b.createdAt, booksFrom)) return false;
     const c = mainCommission(commissions, b);
     if (!c || c.status === 'Paid' || c.settlementId) return false;            // already paid to the owner: leave it
     if (b.status === 'Completed') return completedOn(b) >= from;               // before owner payouts started: settled the old way
@@ -43,16 +45,16 @@ export default function ApplyCommission() {
     const company = companyShareOf({ ...b, ...share }, base);
     const adj = (b.payoutAdjustments ?? []).filter((x) => !x.reversedAt).reduce((t, x) => t + x.amount, 0);
     return { b, before: c.ownerPayout, company, after: Math.max(0, base - fee - company - adj), feeRemoved: dropFees ? b.referralFee ?? 0 : 0 };
-  }).sort((x, y) => x.b.startDate.localeCompare(y.b.startDate)), [bookings, commissions, from, dropFees, method]); // eslint-disable-line react-hooks/exhaustive-deps
+  }).sort((x, y) => x.b.startDate.localeCompare(y.b.startDate)), [bookings, commissions, from, dropFees, method, booksFrom]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // bookings that would qualify but can't be changed here — shown with the reason, never hidden
-  const skipped = useMemo(() => bookings.filter((b) => !b.companyShareType && b.status !== 'Cancelled'
+  const skipped = useMemo(() => bookings.filter((b) => !b.companyShareType && b.status !== 'Cancelled' && !beforeBooks(b.createdAt, booksFrom)
       && (b.status !== 'Completed' || completedOn(b) >= from)).map((b) => {
     const c = mainCommission(commissions, b);
     const reason: 'exchanged' | 'no-line' | 'settled' | 'paid-by-hand' | null =
       b.exchanges?.length ? 'exchanged' : !c ? 'no-line' : c.settlementId ? 'settled' : c.status === 'Paid' ? 'paid-by-hand' : null;
     return reason ? { b, c, reason } : null;
-  }).filter((x): x is NonNullable<typeof x> => !!x), [bookings, commissions, from]);
+  }).filter((x): x is NonNullable<typeof x> => !!x), [bookings, commissions, from, booksFrom]);
 
   if (!admin || (rows.length === 0 && skipped.length === 0)) return null;
   const chosen = rows.filter((r) => !skip[r.b.id]);

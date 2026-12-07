@@ -8,7 +8,7 @@ import { companyShareOf, shareBaseOf, shareBaseParts, shareWorking } from '../..
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, ArrowLeft, ArrowLeftRight, ArrowRight, CalendarPlus, Camera, CheckCircle, ClipboardList, Copy, CreditCard, ExternalLink, FileSignature,
-  FileText, History, Loader2, Receipt, MessageCircle, MessageSquare, Pencil, Phone, PlayCircle, Plus, Printer, ShieldAlert, ShieldCheck, Star, Trash2, Upload, Wallet, XCircle,
+  Clock, FileText, History, Loader2, Receipt, MessageCircle, MessageSquare, Pencil, Phone, PlayCircle, Plus, Printer, ShieldAlert, ShieldCheck, Star, Trash2, Upload, Wallet, XCircle,
   UserRound,
   Send as SendIcon,
 } from 'lucide-react';
@@ -46,9 +46,9 @@ import { DEFAULT_POLICIES } from '../../lib/printAgreement';
 import { printBookingAgreement } from '../../lib/agreementTemplate';
 import { feedbackMessage, linkFor } from '../../pages/Feedback';
 import type {
-  ActivityEntry, Booking, BookingDocument, ChargeKind, CustomerInfo, DocumentKind, HandoverChecklist, PaymentEntry, PaymentKind, RentalAgreement,
+  ActivityEntry, Booking, BookingDocument, ChargeKind, CustomerInfo, DocumentKind, HandoverChecklist, PaymentEntry, PaymentKind, PaymentReport, RentalAgreement,
 } from '../../types';
-import { askConfirm } from '../../lib/dialog';
+import { askConfirm, askText } from '../../lib/dialog';
 
 type Tab = 'overview' | 'payments' | 'vehicle' | 'documents' | 'messages' | 'breakdowns' | 'history';
 const TABS: { id: Tab; label: string; icon: typeof FileText }[] = [
@@ -61,7 +61,7 @@ const TABS: { id: Tab; label: string; icon: typeof FileText }[] = [
   { id: 'history', label: 'History', icon: History },
 ];
 const PAYMENT_KINDS: PaymentKind[] = ['Payment', 'Advance', 'Refund', 'Deposit received', 'Deposit returned'];
-const METHODS = ['Cash', 'Bank transfer', 'Card', 'Online'];
+const METHODS = ['Cash', 'Bank transfer', 'Card', 'Online', 'Cheque'];
 const CHARGE_KINDS: ChargeKind[] = ['Traffic fine', 'Toll', 'Parking', 'Damage', 'Fuel', 'Late return', 'Cleaning', 'Other'];
 const DOC_KINDS: DocumentKind[] = ['Driving licence', 'NIC / Passport', 'Signed agreement', 'Proof of address', 'Payment proof', 'Damage photo', 'Other'];
 
@@ -357,7 +357,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
       <div className="rounded-2xl border border-navy-100 bg-white px-4 py-2.5 flex flex-wrap items-center gap-2">{actionButtons}</div>
     </div>
   ) : (
-    <Modal open onClose={onClose} title="Booking details" width="max-w-6xl" headerActions={openInTab}>
+    <Modal open onClose={onClose} title="Booking details" width={tab === 'payments' ? 'max-w-[min(96vw,100rem)]' : 'max-w-6xl'} headerActions={openInTab}>
       <div className="space-y-4 -mt-1">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -690,6 +690,43 @@ function CorrectPayment({ b, row, by, onDone }: { b: Booking; row: PaymentEntry;
   );
 }
 
+/** Money the team took (e.g. at the handover): counted as paid, but Finance confirms it reached the company — not the person who took it */
+function VerifyBadge({ b, p, by, canPay }: { b: Booking; p: PaymentEntry; by: string; canPay: boolean }) {
+  const admin = useAuthStore((s) => s.isAdmin());
+  if (p.verifiedAt) return <span className="ml-2 inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-700" title={`Verified by ${p.verifiedBy} on ${fmtDate(p.verifiedAt)}`}><ShieldCheck size={11} /> Verified · {p.verifiedBy}</span>;
+  const may = canPay && (admin || p.by !== by);
+  return (
+    <span className="ml-2 inline-flex items-center gap-1.5">
+      <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800" title={`Taken by ${p.by} — not yet confirmed by Finance`}>Not verified</span>
+      {may ? <button type="button" className="text-[11px] font-semibold text-emerald-700 underline hover:text-emerald-900"
+        onClick={async () => { if (await askConfirm(`Has the Rs ${p.amount.toLocaleString()} ${p.kind.toLowerCase()} (${p.method}) taken by ${p.by} reached the company?`)) { const e = useStore.getState().verifyPayment(b.id, p.id, by); if (e) toast.error('Not verified', e); } }}>Verify received</button>
+        : canPay && p.by === by ? <span className="text-[10px] text-navy-400">another person verifies it</span> : null}
+    </span>
+  );
+}
+
+/** Part of an advance / payment was really the security deposit (e.g. Rs 180,000 = Rs 150,000 rent + Rs 30,000 deposit) */
+function DepositSplit({ b, row, by, onDone }: { b: Booking; row: PaymentEntry; by: string; onDone: () => void }) {
+  const [amount, setAmount] = useState('');
+  const d = Math.round(Number(amount) || 0);
+  const ok = d > 0 && d <= row.amount;
+  const save = () => {
+    const e = useStore.getState().splitDeposit(b.id, row.id, d, by);
+    if (e) toast.error('Not saved', e); else onDone();
+  };
+  return (
+    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 flex flex-wrap items-end gap-2 text-sm">
+      <p className="basis-full text-xs text-navy-600">How much of this <b>{row.kind.toLowerCase()}</b> of {rs(row.amount)} ({row.method}) was the <b>security deposit</b>? It becomes a separate "Deposit received" line with the same date and method, and the {row.kind.toLowerCase()} keeps the rest.</p>
+      <label className="text-[11px] text-navy-500">Deposit (Rs)<input autoFocus className="input !py-1 mt-0.5 !w-36" type="number" min="1" max={row.amount} value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+      {ok && <p className="text-xs text-navy-600 pb-1.5">{row.kind} {rs(row.amount - d)} + deposit {rs(d)}</p>}
+      {amount && !ok && <p className="text-xs text-red-600 pb-1.5">At most {rs(row.amount)}</p>}
+      <span className="flex-1" />
+      <button type="button" className="btn-secondary !py-1 text-xs" onClick={onDone}>Cancel</button>
+      <button type="button" className="btn-primary !py-1 text-xs disabled:opacity-40" disabled={!ok} onClick={save}>Mark as deposit</button>
+    </div>
+  );
+}
+
 /** Split a "recorded before the payment log" line into what really happened (e.g. Rs 10,000 advance + Rs 160,000 at the pickup) */
 function LegacySplit({ b, row, by, onDone }: { b: Booking; row: PaymentEntry; by: string; onDone: () => void }) {
   const deposit = row.kind === 'Deposit received';
@@ -743,6 +780,7 @@ function ReceiptButtons({ b, entryId, canSend }: { b: Booking; entryId: string; 
   const [sending, setSending] = useState(false);
   const v = vehicles.find((x) => x.id === b.vehicleId);
   const r = paymentReceiptFor(b, v, entryId);
+  const entry = (b.payments ?? []).find((x) => x.id === entryId);
   if (!r) return null;
   const send = async () => {
     if (!(await askConfirm(`Text receipt ${r.receiptNo} to ${b.customerName} (${b.customerPhone})?`, { title: 'Send the receipt', confirmLabel: 'Send' }))) return;
@@ -750,7 +788,7 @@ function ReceiptButtons({ b, entryId, canSend }: { b: Booking; entryId: string; 
     try {
       const link = await paymentReceiptLink(b, v, entryId);
       if (!link) { toast.error('Receipt not sent', 'It could not be made or stored — try again, or print it and send the PDF.'); return; }
-      const ok = await sendSms(b.customerPhone, smsTemplates.paymentReceipt(b.customerName, r.receiptNo, link),
+      const ok = await sendSms(b.customerPhone, smsTemplates.paymentReceipt(b.customerName, r.receiptNo, link, { kind: entry?.kind, method: entry?.method, amount: entry?.amount }),
         { category: 'paymentReceipt', role: 'customer', relatedId: b.id, transactional: true });
       if (ok) {
         logBookingActivity(b.id, { by: 'System', type: 'Message', text: `Receipt ${r.receiptNo} sent to the customer` });
@@ -775,7 +813,8 @@ function ReceiptButtons({ b, entryId, canSend }: { b: Booking; entryId: string; 
 function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, extraKmRate }: {
   b: Booking; by: string; canPay: boolean; parts: { record: boolean; refund: boolean; deposit: boolean; charges: boolean }; price: ReturnType<typeof priceBreakdown>; commissionPayout?: number; includedKm: number; extraKmRate: number;
 }) {
-  const { recordPayment, settleDeposit, addCharge, waiveCharge, vehicles, payFromDeposit } = useStore();
+  const { recordPayment, settleDeposit, addCharge, waiveCharge, vehicles, payFromDeposit, recordCheque, clearCheque, bounceCheque, handlePaymentReport } = useStore();
+  const [cheque, setCheque] = useState({ bank: '', date: '' });
   const [texting, setTexting] = useState(false);
   const ledger = ledgerOf(b);
   const held = depositHeld(b);
@@ -787,6 +826,16 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
   const methodAccounts = useCompanyFinance((s) => s.settings.methodAccounts);
   const finLoaded = useCompanyFinance((s) => s.loaded);
   useEffect(() => { if (!finLoaded && canPay) useCompanyFinance.getState().refresh(); }, [finLoaded, canPay]);
+  // which company account each line's money is in now (the one chosen, else the method's usual account — as Company accounts counts it)
+  const showAcc = canPay && finAccounts.length > 0;
+  const accountCell = (p: PaymentEntry) => {
+    if (p.method === 'Security deposit') return <span className="text-navy-400">from the deposit</span>;
+    if (p.method === SHOP_PAID_METHOD) return <span className="text-navy-400">—</span>;
+    const id = p.accountId || methodAccounts[p.method];
+    const a = id ? finAccounts.find((x) => x.id === id) : undefined;
+    return a ? <span className="text-navy-700 font-medium" title={p.accountId ? 'Chosen when recorded' : `The usual account for ${p.method}`}>{a.name}</span>
+      : <span className="text-amber-700" title="Not in any company account — set the usual account for this method in Company accounts">not assigned</span>;
+  };
   const [dep, setDep] = useState({ returned: held, deduction: 0, method: 'Cash', notes: '' });
   const [charge, setCharge] = useState({ kind: 'Traffic fine' as ChargeKind, amount: 0, date: today(), note: '' });
   // whole-trip km (breakdown replacements included); km entered later can top up what was already billed
@@ -811,6 +860,23 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
   // deposit money that paid the bill (recorded as payments 'by Security deposit')
   const depUsed = ledger.filter((p) => p.kind === 'Payment' && p.method === 'Security deposit').reduce((t, p) => t + p.amount, 0);
   const moneyLines = ledger.filter((p) => p.kind === 'Payment' || p.kind === 'Advance' || p.kind === 'Refund');
+  const isCheque = pay.method === 'Cheque' && (pay.kind === 'Payment' || pay.kind === 'Advance');
+  // cheques (and payments reported by the team) waiting to be checked — not in the payment log, not counted as paid
+  const pending = (b.paymentReports ?? []).filter((r) => r.status === 'reported');
+  const handled = (b.paymentReports ?? []).filter((r) => r.method === 'Cheque' && r.status === 'rejected');
+  const clear = (r: PaymentReport) => {
+    const err = r.method === 'Cheque' ? clearCheque(b.id, r.id, by, methodAccounts.Cheque || undefined)
+      : handlePaymentReport(b.id, r.id, { record: { amount: r.amount, method: r.method, receiptNo: r.reference } }, by);
+    if (err) toast.error('Not recorded', err);
+  };
+  const bounce = async (r: PaymentReport) => {
+    const cheque = r.method === 'Cheque';
+    const why = await askText(cheque ? 'Why did the cheque not clear?' : 'Why is it not recorded?', { title: cheque ? 'Cheque not cleared' : 'Not received', placeholder: cheque ? 'e.g. Returned — insufficient funds' : 'e.g. Not in the bank', confirmLabel: 'Continue' });
+    if (why === null) return;
+    const tell = cheque && await askConfirm(`Text ${b.customerName} that the cheque did not clear and the payment is still due?`, { title: 'Tell the customer?', confirmLabel: 'Yes, text them', cancelLabel: 'No' });
+    const err = cheque ? bounceCheque(b.id, r.id, why || 'Cheque not cleared by the bank', !!tell, by) : handlePaymentReport(b.id, r.id, { reject: why || 'Not received' }, by);
+    if (err) toast.error('Not saved', err);
+  };
 
   return (
     <div className="space-y-3">
@@ -844,11 +910,35 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
         ))}
       </div>
 
+      {(pending.length > 0 || handled.length > 0) && (
+        <Card title="Pending verification" icon={Clock}>
+          <div className="space-y-2">
+            {pending.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2">
+                <span className="rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[11px] font-semibold">{r.method === 'Cheque' ? 'Cheque · pending clearance' : 'Reported · to check'}</span>
+                <div className="min-w-0 flex-1 text-sm">
+                  <p className="font-semibold text-navy-800">{rs(r.amount)} <span className="font-normal text-navy-500">{r.kind.toLowerCase()}</span></p>
+                  <p className="text-[11px] text-navy-500">{[r.chequeNo && `Cheque no. ${r.chequeNo}`, r.bank, r.chequeDate && `dated ${fmtDate(r.chequeDate)}`, r.method !== 'Cheque' && r.method, r.method !== 'Cheque' && r.reference, `received ${fmtDate(r.at)} by ${r.by}`, r.note].filter(Boolean).join(' · ')}</p>
+                </div>
+                {parts.record && <>
+                  <button type="button" onClick={() => clear(r)} className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700">{r.method === 'Cheque' ? 'Cleared' : 'Record it'}</button>
+                  <button type="button" onClick={() => void bounce(r)} className="rounded-lg bg-white border border-red-200 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50">{r.method === 'Cheque' ? 'Not cleared' : 'Not received'}</button>
+                </>}
+              </div>
+            ))}
+            {handled.map((r) => (
+              <p key={r.id} className="text-[11px] text-navy-400">Cheque {r.chequeNo ? `no. ${r.chequeNo} ` : ''}for {rs(r.amount)} not cleared — {r.handledNote} ({r.handledBy}{r.handledAt ? `, ${fmtDate(r.handledAt)}` : ''})</p>
+            ))}
+            {pending.length > 0 && <p className="text-[11px] text-navy-400">Not counted as paid until cleared — the balance above does not include {pending.length === 1 ? 'it' : 'them'} ({rs(pending.reduce((t, r) => t + r.amount, 0))}).</p>}
+          </div>
+        </Card>
+      )}
+
       <Card title="Payment log" icon={CreditCard}>
         {ledger.length === 0 ? <p className="text-sm text-navy-400">No payments yet.</p> : (
           <div className="overflow-x-auto -mx-1">
             <table className="w-full text-sm">
-              <thead><tr className="text-[11px] text-navy-400 text-left"><th className="px-1 py-1 font-medium">Date</th><th className="px-1 font-medium">Type</th><th className="px-1 font-medium">Method</th><th className="px-1 font-medium">Receipt / note</th><th className="px-1 font-medium">By</th><th className="px-1 font-medium text-right">Amount</th></tr></thead>
+              <thead><tr className="text-[11px] text-navy-400 text-left"><th className="px-1 py-1 font-medium">Date</th><th className="px-1 font-medium">Type</th><th className="px-1 font-medium">Method</th><th className="px-1 font-medium">Receipt / note</th>{showAcc && <th className="px-1 font-medium">Account</th>}<th className="px-1 font-medium">By</th><th className="px-1 font-medium text-right">Amount</th></tr></thead>
               <tbody>
                 {ledger.map((p) => (
                   <Fragment key={p.id}>
@@ -861,13 +951,19 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
                         <button type="button" onClick={() => setSplitting(p.id)} className="ml-2 text-xs font-semibold text-amber-800 underline">Split into the real entries</button>)}
                       {parts.record && !p.id.startsWith('legacy') && p.method !== 'Security deposit' && p.method !== SHOP_PAID_METHOD && splitting !== p.id && (
                         <button type="button" onClick={() => setSplitting(p.id)} className="ml-2 text-[11px] text-navy-400 hover:text-navy-800 underline">Correct</button>)}
-                      {hasReceipt(p) && <ReceiptButtons b={b} entryId={p.id} canSend={canPay} />}</td>
+                      {parts.record && !p.id.startsWith('legacy') && (p.kind === 'Advance' || p.kind === 'Payment') && p.method !== 'Security deposit' && p.method !== SHOP_PAID_METHOD
+                        && (!b.depositType || b.depositType === 'cash') && splitting !== `dep:${p.id}` && (
+                        <button type="button" onClick={() => setSplitting(`dep:${p.id}`)} className="ml-2 text-[11px] text-amber-700 hover:text-amber-900 underline">Mark part as deposit</button>)}
+                      {hasReceipt(p) && <ReceiptButtons b={b} entryId={p.id} canSend={canPay} />}
+                      {p.toVerify && <VerifyBadge b={b} p={p} by={by} canPay={canPay} />}</td>
+                    {showAcc && <td className="px-1 text-xs whitespace-nowrap">{accountCell(p)}</td>}
                     <td className="px-1 text-navy-500 text-xs">{p.by}</td>
                     <td className={`px-1 text-right font-semibold whitespace-nowrap ${sign(p.kind) < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{sign(p.kind) < 0 ? '−' : '+'}{rs(p.amount)}</td>
                   </tr>
-                  {splitting === p.id && <tr><td colSpan={6} className="px-1 pb-2">{p.id.startsWith('legacy')
+                  {splitting === p.id && <tr><td colSpan={showAcc ? 7 : 6} className="px-1 pb-2">{p.id.startsWith('legacy')
                     ? <LegacySplit b={b} row={p} by={by} onDone={() => setSplitting(null)} />
                     : <CorrectPayment b={b} row={p} by={by} onDone={() => setSplitting(null)} />}</td></tr>}
+                  {splitting === `dep:${p.id}` && <tr><td colSpan={showAcc ? 7 : 6} className="px-1 pb-2"><DepositSplit b={b} row={p} by={by} onDone={() => setSplitting(null)} /></td></tr>}
                   </Fragment>
                 ))}
               </tbody>
@@ -886,8 +982,12 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
           <label className="text-[11px] text-navy-400">Method
             <select className="input !py-1.5 text-sm mt-0.5" value={pay.method} onChange={(e) => setPay((x) => ({ ...x, method: e.target.value }))}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select>
           </label>
-          <label className="text-[11px] text-navy-400">Receipt no.<input className="input !py-1.5 text-sm mt-0.5" value={pay.receiptNo} onChange={(e) => setPay((x) => ({ ...x, receiptNo: e.target.value }))} /></label>
-          {finAccounts.length > 0 && (
+          <label className="text-[11px] text-navy-400">{isCheque ? 'Cheque no.' : 'Receipt no.'}<input className="input !py-1.5 text-sm mt-0.5" value={pay.receiptNo} onChange={(e) => setPay((x) => ({ ...x, receiptNo: e.target.value }))} /></label>
+          {isCheque && <>
+            <label className="text-[11px] text-navy-400">Bank<input className="input !py-1.5 text-sm mt-0.5" placeholder="e.g. Commercial Bank" value={cheque.bank} onChange={(e) => setCheque((x) => ({ ...x, bank: e.target.value }))} /></label>
+            <label className="text-[11px] text-navy-400">Cheque date<input type="date" className="input !py-1.5 text-sm mt-0.5" value={cheque.date} onChange={(e) => setCheque((x) => ({ ...x, date: e.target.value }))} /></label>
+          </>}
+          {finAccounts.length > 0 && !isCheque && (
             <label className="text-[11px] text-navy-400">Into account
               <select className="input !py-1.5 text-sm mt-0.5" value={pay.accountId || methodAccounts[pay.method] || ''} onChange={(e) => setPay((x) => ({ ...x, accountId: e.target.value }))}>
                 <option value="">Not set</option>{finAccounts.filter((a) => a.active).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -896,9 +996,16 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
           )}
           <label className="text-[11px] text-navy-400">Note<input className="input !py-1.5 text-sm mt-0.5" value={pay.note} onChange={(e) => setPay((x) => ({ ...x, note: e.target.value }))} /></label>
           <button type="button" disabled={pay.amount <= 0} className="btn-primary !py-2 text-sm inline-flex items-center justify-center gap-1 disabled:opacity-40"
-                  onClick={() => { recordPayment(b.id, { kind: pay.kind, amount: pay.amount, method: pay.method, receiptNo: pay.receiptNo.trim() || undefined, note: pay.note.trim() || undefined, by, accountId: pay.accountId || methodAccounts[pay.method] || undefined }); setPay((x) => ({ ...x, amount: 0, receiptNo: '', note: '' })); }}>
-            <Plus size={14} /> Record
+                  onClick={() => {
+                    if (isCheque) {
+                      recordCheque(b.id, { kind: pay.kind as 'Advance' | 'Payment', amount: pay.amount, chequeNo: pay.receiptNo, bank: cheque.bank, chequeDate: cheque.date, note: pay.note }, by);
+                      setCheque({ bank: '', date: '' });
+                    } else recordPayment(b.id, { kind: pay.kind, amount: pay.amount, method: pay.method, receiptNo: pay.receiptNo.trim() || undefined, note: pay.note.trim() || undefined, by, accountId: pay.accountId || methodAccounts[pay.method] || undefined });
+                    setPay((x) => ({ ...x, amount: 0, receiptNo: '', note: '' }));
+                  }}>
+            <Plus size={14} /> {isCheque ? 'Record cheque' : 'Record'}
           </button>
+          {isCheque && <p className="col-span-full text-[11px] text-amber-700">A cheque is kept as <b>pending verification</b> — not counted as paid until it is marked cleared below. The customer is told it is pending clearance.</p>}
         </div>}
       </Card>
 

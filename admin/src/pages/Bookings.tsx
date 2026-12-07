@@ -21,8 +21,9 @@ import {
   Plus, CalendarDays, List, AlertTriangle, CheckCircle,
   XCircle, Calculator,
   ChevronDown, Search as SearchIcon, ClipboardEdit,
-  LayoutGrid, Rows3, Car, SlidersHorizontal, Layers, X,
+  LayoutGrid, Rows3, Car, SlidersHorizontal, Layers, X, ArrowDownUp, ArrowDown, ArrowUp,
 } from 'lucide-react';
+import { SORT_OPTIONS, sortBookings, type SortKey } from '../lib/bookingSort';
 import { sendBookingReceipt } from '../lib/printReceipt';
 import { gateOn, usePolicy, type Allocation } from '../lib/eagreement';
 import AvailabilityModal from '../components/ui/AvailabilityModal';
@@ -34,6 +35,7 @@ import { CustomerIdFields, MissingDetailsPanel } from '../components/ui/NewBooki
 import BookingDetailsModal from '../components/ui/BookingDetailsModal';
 import HandoverModal from '../components/ui/HandoverModal';
 import { BookingCard, BookingRow, MissingChip } from '../components/ui/BookingCard';
+import { beforeBooks, useBooksFrom } from '../lib/companyFinance';
 import { bookingBill, bookingDue, bookingOverpaid } from '../lib/credit';
 import VehicleImage from '../components/ui/VehicleImage';
 import { vehicleBodyColor } from '../components/ui/CarSVG';
@@ -182,6 +184,7 @@ export default function Bookings() {
   const om = useOwnerMoney();
   // an owner sees the company's customers as first name + initials, no phone (lib/ownerPrivacy)
   const cp = useCustomerPrivacy();
+  const booksFrom = useBooksFrom();
   const mayPickup = !staffLogin || can('canHandoverPickup');
   const mayReturn = !staffLogin || can('canHandoverReturn');
   const mayCancel = !staffLogin || can('canBookCancel');
@@ -203,6 +206,10 @@ export default function Bookings() {
   // Groups whose open/closed state differs from the default (only the first group starts open)
   const [toggledGroups, setToggledGroups] = useState<Set<string>>(new Set());
   useEffect(() => { setToggledGroups(new Set()); }, [groupBy]);
+  // the order of the cards (and of the bookings inside each group) — kept between visits
+  const [sortKey, setSortKey] = useState<SortKey>(() => { try { const v = localStorage.getItem('emrac-booking-sort') as SortKey; return SORT_OPTIONS.some((o) => o.key === v) ? v : 'booked'; } catch { return 'booked'; } });
+  const [sortAsc, setSortAsc] = useState(() => { try { return localStorage.getItem('emrac-booking-sort-dir') === 'asc'; } catch { return false; } });
+  useEffect(() => { try { localStorage.setItem('emrac-booking-sort', sortKey); localStorage.setItem('emrac-booking-sort-dir', sortAsc ? 'asc' : 'desc'); } catch { /* private mode */ } }, [sortKey, sortAsc]);
   const [customFrom,        setCustomFrom]        = useState<Date | null>(null);
   const [customTo,          setCustomTo]          = useState<Date | null>(null);
   const [viewMode,          setViewMode]          = useState<'cards' | 'calendar'>('cards');
@@ -349,7 +356,12 @@ export default function Bookings() {
   const bookingYears = [...new Set(visibleBookings.map((b) => b.startDate?.slice(0, 4)).filter(Boolean))].sort().reverse();
   const toRefund = dateScopedBookings.filter((b) => !om.hides(b) && bookingOverpaid(b) > 0);
   const filtered = dateScopedBookings.filter((b) => (tab === 'All' || b.status === tab) && (!refundOnly || toRefund.includes(b)));
-  const sorted   = [...filtered].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const sorted   = sortBookings(filtered, sortKey, sortAsc, {
+    vehicle: (b) => { const v = vehicles.find((x) => x.id === b.vehicleId); return v ? `${v.brand} ${v.model} ${v.vehicleNumber}` : ''; },
+    // an owner never sorts by an amount they can't see (the order would give it away): those go last
+    amount: (b) => (om.hides(b) ? undefined : bookingBill(b)), due: (b) => (om.hides(b) ? undefined : bookingDue(b)),
+    customer: (b) => cp.name(b),
+  });
 
   // Vehicles available to book — owner sees only their own
   const bookableVehicles = myVehicleIds
@@ -831,7 +843,17 @@ export default function Bookings() {
           </button>
         )}
 
-        <div className="flex items-center gap-2 md:ml-auto">
+        <div className="flex items-center gap-1.5 md:ml-auto">
+          <span className="text-xs text-navy-400 font-medium flex items-center gap-1 whitespace-nowrap"><ArrowDownUp size={13} /> Sort:</span>
+          <select className="input !py-1.5 !w-auto text-xs" value={sortKey} onChange={(e) => { const k = e.target.value as SortKey; setSortKey(k); setSortAsc(SORT_OPTIONS.find((o) => o.key === k)?.asc ?? false); }} aria-label="Sort bookings by">
+            {SORT_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+          </select>
+          <button type="button" onClick={() => setSortAsc((x) => !x)} title={sortAsc ? SORT_OPTIONS.find((o) => o.key === sortKey)?.ascText : SORT_OPTIONS.find((o) => o.key === sortKey)?.descText}
+                  className="inline-flex items-center gap-1 rounded-lg border border-navy-100 bg-white px-2 py-1.5 text-xs font-medium text-navy-600 hover:border-navy-200 whitespace-nowrap">
+            {sortAsc ? <ArrowUp size={12} /> : <ArrowDown size={12} />}{sortAsc ? SORT_OPTIONS.find((o) => o.key === sortKey)?.ascText : SORT_OPTIONS.find((o) => o.key === sortKey)?.descText}
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
           <span className="text-xs text-navy-400 font-medium flex items-center gap-1 whitespace-nowrap"><Layers size={13} /> Group by:</span>
           <div className="flex bg-navy-50 rounded-xl p-0.5 gap-0.5">
             {GROUP_OPTIONS.map(({ key, label }) => (
@@ -952,7 +974,7 @@ export default function Bookings() {
           return (
             <div
               key={b.id}
-              className="bg-white rounded-xl border border-navy-100 px-3 py-2.5 hover:border-navy-200 hover:shadow-card-hover transition-all cursor-pointer"
+              className={`${beforeBooks(b.createdAt, booksFrom) ? 'bg-navy-100/70 grayscale-[60%] opacity-70 hover:opacity-100' : 'bg-white'} rounded-xl border border-navy-100 px-3 py-2.5 hover:border-navy-200 hover:shadow-card-hover transition-all cursor-pointer`}
               onClick={() => { setSelected(b); setModal('view'); }}
             >
               <div className="flex items-start justify-between gap-1">
@@ -992,7 +1014,7 @@ export default function Bookings() {
           sorted.forEach((b) => { const k = keyOf(b); map.set(k, [...(map.get(k) ?? []), b]); });
           const groups = [...map.entries()].map(([key, list]) => ({
             key,
-            list: [...list].sort((a, b) => b.startDate.localeCompare(a.startDate)),
+            list: sortKey === 'booked' && !sortAsc ? [...list].sort((a, b) => b.startDate.localeCompare(a.startDate)) : list,
             vehicle: groupBy === 'vehicle' ? vehicles.find((v) => v.id === key) : undefined,
           }));
           if (groupBy === 'vehicle') groups.sort((a, b) => b.list.length - a.list.length || `${a.vehicle?.brand} ${a.vehicle?.model}`.localeCompare(`${b.vehicle?.brand} ${b.vehicle?.model}`));

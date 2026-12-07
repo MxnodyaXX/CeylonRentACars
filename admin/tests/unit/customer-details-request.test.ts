@@ -28,14 +28,14 @@ describe('asking the customer for missing details', () => {
     expect(wa).toContain('Hello Punsisi Perera');
     expect(wa).toContain('• home address');
     const sms = customerDetailsMessage(base, items, 'sms');
-    expect(sms).toContain('please reply with: NIC or passport number;');
+    expect(sms).toContain('Please reply with: NIC or passport number;');
     expect(sms).toContain('WhatsApp photos');
     expect(sms).not.toContain('a photo of');
   });
 
   it('SMS with only photos missing reads naturally', () => {
     const sms = customerDetailsMessage(base, ['a photo of your NIC / passport'], 'sms');
-    expect(sms).toContain('we need copies of your documents.');
+    expect(sms).toContain('Please WhatsApp photos of your NIC/passport and licence');
     expect(sms).not.toContain('reply with');
   });
 });

@@ -9,6 +9,7 @@ import { companyShareOf, setVehicleLookup, shareBaseOf } from '../lib/companySha
 import { blocksAvailability, bookingStartMs, bookingEndMs, rangesOverlap } from '../lib/availability';
 import { legsOf, mainCommission, payoutRowFor, previewExchange } from '../lib/exchange';
 import { sendSms, smsTemplates, ADMIN_PHONE } from '../lib/sms';
+import { isTransferMethod } from '../lib/smsTemplates';
 import { fixedTermsOn } from '../lib/ownerTerms';
 import { toast } from './useToast';
 
@@ -172,17 +173,45 @@ const startedTexted = new Set<string>();
 function textRentalStarted(id: string, by: string) {
   if (startedTexted.has(id)) return;
   startedTexted.add(id);
-  const b = useStore.getState().bookings.find((x) => x.id === id);
-  if (!b) return;
-  void Promise.resolve(sendSms(b.customerPhone, rentalStartedText(b),
-    { category: 'vehicleHandedOver', role: 'customer', relatedId: id, optIn: optInOf(b.customerPhone), transactional: true }))
-    .then((ok) => { if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: `Customer texted that the rental has started (recorded by ${by})` }); });
+  const b0 = useStore.getState().bookings.find((x) => x.id === id);
+  if (!b0) return;
+  const send = (receipt?: string | null) => {
+    const b = useStore.getState().bookings.find((x) => x.id === id) ?? b0;
+    return Promise.resolve(sendSms(b.customerPhone, rentalStartedText(b, receipt ?? undefined),
+      { category: 'vehicleHandedOver', role: 'customer', relatedId: id, optIn: optInOf(b.customerPhone), transactional: true }))
+      .then((ok) => { if (ok) useStore.getState().logBookingActivity(id, { by: 'System', type: 'Message', text: `Customer texted that the rental has started${pickupPayments(b).length ? ', with the payment taken at the pickup' : ''} (recorded by ${by})` }); });
+  };
+  // money taken at the pickup: one text with it, and the handover receipt — made a moment later, once the payments are saved
+  // (a bank transfer / online payment not verified yet: no receipt now — it goes when Finance verifies it)
+  const first = pickupPayments(b0)[0];
+  if (first && supabaseEnabled && !transferPending(b0)) {
+    setTimeout(() => {
+      const fresh = useStore.getState().bookings.find((x) => x.id === id);
+      const v = useStore.getState().vehicles.find((x) => x.id === fresh?.vehicleId);
+      void import('../lib/paymentReceipts').then((m) => (fresh ? m.paymentReceiptLink(fresh, v, first.id) : null)).catch(() => null).then((link) => send(link));
+    }, 2500);
+  } else void send();
 }
+/** the money handed over at the pickup (the handover form): the rent part and the deposit part */
+export const pickupPayments = (b: Booking) => (b.payments ?? []).filter((p) => p.atPickup && (p.kind === 'Payment' || p.kind === 'Advance' || p.kind === 'Deposit received'));
+/** paid at the pickup by bank transfer / online and not verified yet: the customer is told it is being confirmed, no receipt */
+export const transferPending = (b: Booking) => pickupPayments(b).some((p) => isTransferMethod(p.method) && p.toVerify && !p.verifiedAt);
 /* the customer texts' words — the same for the booking → Messages preview and the send */
-export function rentalStartedText(b: Booking) {
+export function rentalStartedText(b: Booking, receipt?: string) {
   const day = new Date(`${b.endDate.slice(0, 10)}T${b.endTime || '00:00'}:00`);
   const due = Number.isNaN(day.getTime()) ? '' : day.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', ...(b.endTime ? { hour: 'numeric', minute: '2-digit', hour12: true } : {}) });
-  return smsTemplates.vehicleHandedOver(b.customerName, carName(b.vehicleId), due);
+  const paid = pickupPayments(b);
+  if (!paid.length) return smsTemplates.vehicleHandedOver(b.customerName, carName(b.vehicleId), due);
+  const at = new Date(b.checklists?.pickup?.at ?? paid[0].at);
+  const started = Number.isNaN(at.getTime()) ? '' : at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const p = priceBreakdown(b, useStore.getState().vehicles.find((x) => x.id === b.vehicleId));
+  if (transferPending(b)) return smsTemplates.rentalStartedTransfer(b.customerName, carName(b.vehicleId), started, {
+    amount: paid.reduce((s, x) => s + x.amount, 0), method: paid[0].method, deposit: paid.filter((x) => x.kind === 'Deposit received').reduce((s, x) => s + x.amount, 0),
+  }, due);
+  return smsTemplates.rentalStartedPaid(b.customerName, carName(b.vehicleId), started, {
+    amount: paid.reduce((s, x) => s + x.amount, 0), method: paid[0].method,
+    deposit: paid.filter((x) => x.kind === 'Deposit received').reduce((s, x) => s + x.amount, 0), balance: p.due,
+  }, due, receipt);
 }
 export function returnReceivedText(b: Booking) {
   const at = b.checklists?.return?.at;
@@ -577,7 +606,7 @@ export const useStore = create<AppState>()(
           const paidNow = updates.paidAmount - prev.paidAmount;
           const balance = Math.max(0, prev.totalAmount - (prev.discount ?? 0) - updates.paidAmount);
           const optIn = get().customers.find((c) => c.phone === prev.customerPhone)?.smsOptIn;
-          sendSms(prev.customerPhone, smsTemplates.paymentReceived(prev.customerName, paidNow, balance),
+          sendSms(prev.customerPhone, smsTemplates.paymentReceived(prev.customerName, paidNow, balance, undefined, { kind: 'Payment', method: updates.paymentMethod ?? prev.paymentMethod }),
             { category: 'paymentReceived', role: 'customer', relatedId: id, optIn, transactional: true });
         }
       },
@@ -1214,7 +1243,8 @@ export const useStore = create<AppState>()(
       recordPayment: (id, p) => {
         const b = get().bookings.find((x) => x.id === id);
         if (!b) return;
-        const entry: PaymentEntry = { ...p, id: p.id ?? uid(), at: p.at ?? now() };
+        const { silent, ...rest } = p;
+        const entry: PaymentEntry = { ...rest, id: p.id ?? uid(), at: p.at ?? now() };
         const totals: Partial<Booking> =
           entry.kind === 'Payment'            ? { paidAmount: b.paidAmount + entry.amount, paymentMethod: entry.method }
           : entry.kind === 'Advance'          ? { advanceAmount: (b.advanceAmount ?? 0) + entry.amount, paymentMethod: entry.method }
@@ -1226,12 +1256,15 @@ export const useStore = create<AppState>()(
           { ...totals, payments: [...(b.payments ?? []), entry] });
         toast.success(`${entry.kind} recorded`, `Rs ${entry.amount.toLocaleString()} for ${b.customerName}.`);
         // A real payment gets the usual SMS receipt
-        if ((entry.kind === 'Payment' || entry.kind === 'Advance') && entry.method !== SHOP_PAID_METHOD) {
+        if (!silent && (entry.kind === 'Payment' || entry.kind === 'Advance') && entry.method !== SHOP_PAID_METHOD) {
           const after = { ...b, ...totals } as Booking;
           const balance = Math.max(0, after.totalAmount + (after.extraCharges ?? 0) - (after.discount ?? 0) - after.paidAmount - (after.advanceAmount ?? 0));
           const optIn = get().customers.find((c) => c.phone === b.customerPhone)?.smsOptIn;
-          const text = (link?: string | null) => sendSms(b.customerPhone, smsTemplates.paymentReceived(b.customerName, entry.amount, balance, link ?? undefined),
-            { category: 'paymentReceived', role: 'customer', relatedId: id, optIn, transactional: true });
+          const cheque = /cheque/i.test(entry.method);
+          const text = (link?: string | null) => sendSms(b.customerPhone, cheque
+              ? smsTemplates.chequeCleared(b.customerName, entry.amount, balance, entry.receiptNo ? `no. ${entry.receiptNo}` : undefined, link ?? undefined)
+              : smsTemplates.paymentReceived(b.customerName, entry.amount, balance, link ?? undefined, { kind: entry.kind, method: entry.method }),
+            { category: cheque ? 'chequeCleared' : 'paymentReceived', role: 'customer', relatedId: id, optIn, transactional: true });
           // the filled receipt (advance / handover / final) goes with it — made a moment later, so a deposit
           // taken in the same save is on the handover receipt
           if (supabaseEnabled && entry.method !== 'Security deposit') {
@@ -1246,6 +1279,36 @@ export const useStore = create<AppState>()(
           } else void text();
         }
         return entry.id;
+      },
+
+      verifyPayment: (id, entryId, by) => {
+        const b = get().bookings.find((x) => x.id === id);
+        const p = b?.payments?.find((x) => x.id === entryId);
+        if (!b || !p) return 'Payment not found.';
+        if (!p.toVerify) return 'This payment does not need verifying.';
+        if (p.verifiedAt) return `Already verified by ${p.verifiedBy}.`;
+        const at = now();
+        get().logBookingActivity(id, { by, type: p.kind.startsWith('Deposit') ? 'Deposit' : 'Payment',
+          text: `Verified: Rs ${p.amount.toLocaleString()} ${p.kind.toLowerCase()} by ${p.method} taken by ${p.by} has reached the company` },
+          { payments: (b.payments ?? []).map((x) => (x.id === entryId ? { ...x, verifiedBy: by, verifiedAt: at } : x)) });
+        toast.success('Payment verified', `${b.customerName}: Rs ${p.amount.toLocaleString()} ${p.kind.toLowerCase()}.`);
+        // a bank transfer / online payment noted at the pickup: once all of it is verified, the customer is told it arrived — with the receipt
+        const after = get().bookings.find((x) => x.id === id)!;
+        if (p.atPickup && isTransferMethod(p.method) && !transferPending(after)) {
+          const parts = pickupPayments(after).filter((x) => isTransferMethod(x.method));
+          const total = parts.reduce((s, x) => s + x.amount, 0);
+          const v = get().vehicles.find((x) => x.id === after.vehicleId);
+          const send = (link?: string | null) => {
+            const fresh = get().bookings.find((x) => x.id === id) ?? after;
+            void Promise.resolve(sendSms(fresh.customerPhone, smsTemplates.transferConfirmed(fresh.customerName, total, p.method, priceBreakdown(fresh, v).due, link ?? undefined),
+              { category: 'paymentReceived', role: 'customer', relatedId: id, optIn: optInOf(fresh.customerPhone), transactional: true }))
+              .then((ok) => { if (ok) get().logBookingActivity(id, { by: 'System', type: 'Message', text: `Customer texted that the ${p.method.toLowerCase()} of Rs ${total.toLocaleString()} was received, with the receipt` }); });
+          };
+          const first = parts[0];
+          if (supabaseEnabled && first) void import('../lib/paymentReceipts').then((m) => m.paymentReceiptLink(after, v, first.id)).catch(() => null).then(send);
+          else send();
+        }
+        return null;
       },
 
       // Pay (part of) the bill from the cash deposit held: a payment "from the security deposit" on the bill,
@@ -1329,6 +1392,30 @@ export const useStore = create<AppState>()(
         get().logBookingActivity(id, { by, type: to.startsWith('Deposit') || p.kind.startsWith('Deposit') ? 'Deposit' : 'Payment', text: `${p.kind} corrected: ${what} — ${reason.trim()}` },
           { ...totals, payments: (b.payments ?? []).map((x) => (x.id === entryId ? fixed : x)) });
         toast.success('Payment corrected', `${b.customerName}: ${what}.`);
+        return null;
+      },
+      splitDeposit: (id, entryId, deposit, by) => {
+        const b = get().bookings.find((x) => x.id === id);
+        const p = b?.payments?.find((x) => x.id === entryId);
+        if (!b || !p) return 'Payment not found.';
+        if (p.kind !== 'Advance' && p.kind !== 'Payment') return 'Only an advance or a payment can have part of it marked as the deposit.';
+        if (p.method === 'Security deposit' || p.method === SHOP_PAID_METHOD) return 'This entry is not money the customer handed over.';
+        if (b.depositType && b.depositType !== 'cash') return 'This booking holds a vehicle or an item as the deposit, not cash.';
+        const d = Math.round(deposit);
+        if (!(d > 0) || d > p.amount) return `Enter an amount between Rs 1 and Rs ${p.amount.toLocaleString()}.`;
+        if (d === p.amount) return get().correctPayment(id, entryId, d, 'the whole amount was the security deposit', by, 'Deposit received');
+        const rest = p.amount - d;
+        const dep: PaymentEntry = { id: uid(), at: p.at, kind: 'Deposit received', amount: d, method: p.method, by: p.by,
+          ...(p.receiptNo ? { receiptNo: p.receiptNo } : {}), ...(p.accountId ? { accountId: p.accountId } : {}), note: `part of the ${p.kind.toLowerCase()} of Rs ${p.amount.toLocaleString()} — marked as the deposit by ${by}` };
+        const kept = { ...p, amount: rest, note: [p.note, `Rs ${d.toLocaleString()} of Rs ${p.amount.toLocaleString()} marked as the deposit`].filter(Boolean).join(' · ') };
+        const payments = (b.payments ?? []).flatMap((x) => (x.id === entryId ? [kept, dep] : [x]));
+        get().logBookingActivity(id, { by, type: 'Deposit', text: `Rs ${d.toLocaleString()} of the ${p.kind.toLowerCase()} (Rs ${p.amount.toLocaleString()}, ${p.method}) marked as the security deposit — ${p.kind.toLowerCase()} now Rs ${rest.toLocaleString()}` }, {
+          payments,
+          ...(p.kind === 'Payment' ? { paidAmount: Math.max(0, b.paidAmount - d) } : { advanceAmount: Math.max(0, (b.advanceAmount ?? 0) - d) }),
+          depositAmount: (b.depositAmount ?? 0) + d,
+          ...(!b.depositType ? { depositType: 'cash' as const } : {}),
+        });
+        toast.success('Deposit marked', `${b.customerName}: Rs ${d.toLocaleString()} is now the security deposit.`);
         return null;
       },
       itemiseLegacy: (id, entries, by, from) => {
@@ -1434,6 +1521,39 @@ export const useStore = create<AppState>()(
         get().logBookingActivity(id, { by, type: 'Payment', text: `${by} reported: the customer says they paid Rs ${report.amount.toLocaleString()} (${r.kind.toLowerCase()}, ${r.method}${r.reference ? `, ref ${r.reference}` : ''}) — waiting for Finance to record it` },
           { paymentReports: [...(b.paymentReports ?? []), report] });
         toast.success('Sent to Finance', `Rs ${report.amount.toLocaleString()} — Finance records it once they see the money (Payment checks).`);
+      },
+
+      recordCheque: (id, c, by) => {
+        const b = get().bookings.find((x) => x.id === id);
+        if (!b || !(c.amount > 0)) return;
+        const report: PaymentReport = { id: uid(), at: now(), by, status: 'reported', kind: c.kind, amount: Math.round(c.amount), method: 'Cheque',
+          reference: c.chequeNo?.trim() || undefined, chequeNo: c.chequeNo?.trim() || undefined, bank: c.bank?.trim() || undefined, chequeDate: c.chequeDate || undefined, note: c.note?.trim() || undefined };
+        const what = [report.chequeNo && `no. ${report.chequeNo}`, report.bank, report.chequeDate && `dated ${report.chequeDate}`].filter(Boolean).join(', ');
+        get().logBookingActivity(id, { by, type: 'Payment', text: `Cheque received: Rs ${report.amount.toLocaleString()} (${c.kind.toLowerCase()}${what ? `, ${what}` : ''}) — pending verification and clearance, not counted as paid yet` },
+          { paymentReports: [...(b.paymentReports ?? []), report] });
+        toast.success('Cheque recorded — pending clearance', `Rs ${report.amount.toLocaleString()} counts as paid once Finance marks it cleared.`);
+        const optIn = get().customers.find((x) => x.phone === b.customerPhone)?.smsOptIn;
+        void sendSms(b.customerPhone, smsTemplates.chequeReceived(b.customerName, report.amount, c.kind, [report.chequeNo && `no. ${report.chequeNo}`, report.bank].filter(Boolean).join(', ') || undefined),
+          { category: 'chequeReceived', role: 'customer', relatedId: id, optIn, transactional: true });
+      },
+
+      clearCheque: (id, reportId, by, accountId) => {
+        const r = get().bookings.find((x) => x.id === id)?.paymentReports?.find((x) => x.id === reportId);
+        if (!r) return 'Cheque not found.';
+        return get().handlePaymentReport(id, reportId, { record: { amount: r.amount, method: 'Cheque', receiptNo: r.chequeNo, ...(accountId ? { accountId } : {}) } }, by);
+      },
+
+      bounceCheque: (id, reportId, reason, tell, by) => {
+        const b = get().bookings.find((x) => x.id === id);
+        const r = b?.paymentReports?.find((x) => x.id === reportId);
+        if (!b || !r) return 'Cheque not found.';
+        const err = get().handlePaymentReport(id, reportId, { reject: reason.trim() || 'Cheque not cleared by the bank' }, by);
+        if (err) return err;
+        if (tell) {
+          void sendSms(b.customerPhone, smsTemplates.chequeBounced(b.customerName, r.amount, [r.chequeNo && `no. ${r.chequeNo}`, r.bank].filter(Boolean).join(', ') || undefined),
+            { category: 'chequeBounced', role: 'customer', relatedId: id, optIn: get().customers.find((x) => x.phone === b.customerPhone)?.smsOptIn, transactional: true });
+        }
+        return null;
       },
 
       handlePaymentReport: (id, reportId, outcome, by) => {

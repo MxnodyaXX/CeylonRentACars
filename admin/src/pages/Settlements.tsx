@@ -9,13 +9,14 @@ import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToast';
 import { rs } from '../lib/bookingRecord';
-import { statementDrift } from '../lib/settlements';
+import { statementDrift, statementInBooks } from '../lib/settlements';
 import { sendSms, smsTemplates } from '../lib/sms';
 import { printSettlement } from '../lib/printSettlement';
 import { useCompanyFinance } from '../lib/companyFinance';
 import {
-  STATUS_INFO, dueMonth, leftOutOf, linesFor, payoutDate, periodLabel, shiftPeriod, totalsOf, useSettlements,
+  STATUS_INFO, dueMonth, leftOutOf, linesFor, payoutDate, periodEnd, periodLabel, shiftPeriod, totalsOf, useSettlements,
 } from '../lib/settlements';
+import { beforeBooks, useBooksFrom } from '../lib/companyFinance';
 import type { Owner, OwnerSettlement, SettlementLine } from '../types';
 import { askConfirm, askText } from '../lib/dialog';
 
@@ -135,12 +136,20 @@ function PayForm({ s, owner, onDone }: { s: OwnerSettlement; owner?: Owner; onDo
 }
 
 export default function Settlements() {
-  const { bookings, commissions, expenses, vehicles, owners, reopenPayout, updateSwapPayout } = useStore();
+  const { bookings: allBookings, commissions, expenses, vehicles, owners, reopenPayout, updateSwapPayout } = useStore();
   const { isAdmin, currentUser, can } = useAuthStore();
-  const { list, loaded, payoutDay, from, refresh, prepare, withdraw, review, setPayoutDay } = useSettlements();
+  const { list: allList, loaded, payoutDay, from: payoutsFrom, refresh, prepare, withdraw, review, setPayoutDay } = useSettlements();
+  // the books start date (Company accounts → Accounts → Settings): nothing before it is shown here either —
+  // bookings taken before it, and statements whose lines are all from before it
+  const booksFrom = useBooksFrom();
+  const from = booksFrom && booksFrom > payoutsFrom ? booksFrom : payoutsFrom;
+  const bookings = useMemo(() => (booksFrom ? allBookings.filter((b) => !beforeBooks(b.createdAt, booksFrom)) : allBookings), [allBookings, booksFrom]);
+  const list = useMemo(() => allList.filter((x) => statementInBooks(x, booksFrom)), [allList, booksFrom]);
   const admin = isAdmin();
   const mayPrepare = admin || (currentUser?.role === 'staff' && can('canFinancePayouts'));
-  const [period, setPeriod] = useState(dueMonth());
+  const [period, setPeriod] = useState(dueMonth());   // moved to the books start month below, once that date is known
+  // a month wholly before the books start has nothing to show: open on the month the books start
+  useEffect(() => { if (booksFrom && periodEnd(period) < booksFrom) setPeriod(booksFrom.slice(0, 7)); }, [booksFrom]); // eslint-disable-line react-hooks/exhaustive-deps
   const [open, setOpen] = useState<string | null>(null);
   const [paying, setPaying] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -228,11 +237,11 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
         )}
       </div>
 
-      <p className="text-xs text-navy-400 -mt-2 mb-4">Owner payouts include rentals completed from <b>{fromLabel}</b>. Earlier trips were settled before this system.</p>
+      <p className="text-xs text-navy-400 -mt-2 mb-4">Owner payouts include rentals completed from <b>{fromLabel}</b>{booksFrom && from === booksFrom ? <> (the books start date, set in Company accounts) — bookings taken before it are not shown</> : '. Earlier trips were settled before this system.'}</p>
       {/* the next payout is building up: this month's completed trips are paid on the payout day of next month */}
       {(() => {
-        const next = shiftPeriod(dueMonth(), 1);
-        if (period !== dueMonth()) return null;
+        const next = shiftPeriod(dueMonth(new Date(), booksFrom), 1);
+        if (period !== dueMonth(new Date(), booksFrom)) return null;
         const data = { bookings, commissions, expenses, vehicles, owners };
         const lines = owners.flatMap((o) => linesFor(o.id, next, data, from).filter((l) => l.date >= `${next}-01` && l.kind !== 'expense'));
         if (!lines.length) return null;

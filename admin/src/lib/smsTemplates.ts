@@ -32,6 +32,26 @@ export interface SmsTemplateInfo {
   text: string;
 }
 
+const WHAT_VAR = { key: 'what', label: 'What was paid', sample: 'advance payment' };
+const METHOD_VAR = { key: 'method', label: 'How it was paid', sample: 'in cash' };
+const CHEQUE_VAR = { key: 'cheque', label: 'Cheque no. and bank', sample: 'no. 004512, Commercial Bank' };
+/** "in cash", "by bank transfer", "by card", "online", "by cheque" — for "We have received your payment {method}" */
+export function methodPhrase(method?: string): string {
+  const m = (method ?? '').trim();
+  if (!m) return '';
+  if (/cash/i.test(m)) return 'in cash';
+  if (/online/i.test(m)) return 'online';
+  if (/bank|transfer/i.test(m)) return 'by bank transfer';
+  if (/card/i.test(m)) return 'by card';
+  if (/cheque|check/i.test(m)) return 'by cheque';
+  return `by ${m.toLowerCase()}`;
+}
+/** money that has to show up in the bank before it counts as received: a bank transfer or an online payment */
+export const isTransferMethod = (method?: string) => /bank|transfer|online/i.test(method ?? '');
+/** "bank transfer" / "online payment" — for "We have noted your {method} of Rs …" */
+const transferWord = (method?: string) => (/online/i.test(method ?? '') ? 'online payment' : 'bank transfer');
+/** "advance payment" / "payment" */
+export const whatPaid = (kind?: string) => (kind === 'Advance' ? 'advance payment' : 'payment');
 const RECEIPT_VAR = { key: 'receipt', label: 'Receipt link', sample: 'https://crac.lk/r/CRC-ADV-K3F9-1.pdf' };
 const V = {
   name:     { key: 'name',     label: 'Customer name',  sample: 'K.K.K Kumari' },
@@ -56,18 +76,27 @@ const SIGN = BRAND;
 export const SMS_TEMPLATES: SmsTemplateInfo[] = [
   // ── Customer ──────────────────────────────────────────────────────────────
   { key: 'bookingConfirmation', group: 'Customer', label: 'Booking confirmed', used: true,
-    when: 'A booking is saved (and when its receipt is printed)', vars: [V.name, V.vehicle, V.start, V.end, V.total],
-    text: `Dear {name},\nYour booking is confirmed.\n\nVehicle: {vehicle}\nFrom: {start}\nTo: {end}\nTotal: {total}\n\nThank you for choosing us.\n${SIGN}` },
+    when: 'A booking is saved (and when its receipt is printed)', vars: [V.name, V.vehicle, V.start, V.end, V.total, { key: 'receipt', label: 'Booking confirmation link', sample: 'https://crac.lk/r/CRC-2026-BK10.pdf' }],
+    text: `Dear {name},\nYour booking is confirmed.\n\nVehicle: {vehicle}\nFrom: {start}\nTo: {end}\nTotal: {total}[\n\nView your booking confirmation:\n{receipt}]\n\nThank you for choosing us.\n${SIGN}` },
   { key: 'paymentReceived', group: 'Customer', label: 'Payment received (balance left)', used: true,
-    when: 'A payment is recorded and part of the bill is still due', vars: [V.name, V.amount, V.balance, RECEIPT_VAR],
-    text: `Dear {name},\nWe have received your payment.\n\nPaid: {amount}\nBalance due: {balance}[\n\nReceipt: {receipt}]\n\nThank you,\n${SIGN}` },
+    when: 'A payment is recorded and part of the bill is still due', vars: [V.name, WHAT_VAR, METHOD_VAR, V.amount, V.balance, RECEIPT_VAR],
+    text: `Dear {name},\nWe have received your {what} {method}.\n\nPaid: {amount}\nBalance due: {balance}[\n\nReceipt: {receipt}]\n\nThank you,\n${SIGN}` },
   { key: 'paymentReceipt', group: 'Customer', label: 'Payment receipt (sent from the payment log)', used: true,
-    when: 'Send on a payment in the booking → Payments → Payment log', vars: [V.name, { key: 'number', label: 'Receipt number', sample: 'CRC-ADV-K3F9-1' }, RECEIPT_VAR],
+    when: 'Send on a payment in the booking → Payments → Payment log', vars: [V.name, { key: 'number', label: 'Receipt number', sample: 'CRC-ADV-K3F9-1' }, WHAT_VAR, V.amount, METHOD_VAR, RECEIPT_VAR],
     required: ['receipt'],
-    text: `Dear {name},\nHere is your payment receipt {number}:\n{receipt}\n\nThank you,\n${SIGN}` },
+    text: `Dear {name},\nHere is your receipt {number} for your {what} of {amount} {method}:\n{receipt}\n\nThank you,\n${SIGN}` },
+  { key: 'chequeReceived', group: 'Customer', label: 'Cheque received (pending clearance)', used: true,
+    when: 'A cheque is recorded — it counts as paid only once it clears', vars: [V.name, WHAT_VAR, V.amount, CHEQUE_VAR],
+    text: `Dear {name},\nWe have received your cheque[ {cheque}] for {amount} ({what}).\nYour payment is currently pending verification and cheque clearance. We will confirm once it has cleared.\n\nThank you,\n${SIGN}` },
+  { key: 'chequeCleared', group: 'Customer', label: 'Cheque cleared (payment confirmed)', used: true,
+    when: 'Finance marks a cheque as cleared — it is now in the payment log', vars: [V.name, V.amount, CHEQUE_VAR, V.balance, RECEIPT_VAR],
+    text: `Dear {name},\nYour cheque[ {cheque}] for {amount} has cleared. Your payment is confirmed.[\nBalance due: {balance}][\n\nReceipt: {receipt}]\n\nThank you,\n${SIGN}` },
+  { key: 'chequeBounced', group: 'Customer', label: 'Cheque not cleared', used: true,
+    when: 'Finance marks a cheque as not cleared (returned by the bank) and chooses to tell the customer', vars: [V.name, V.amount, CHEQUE_VAR],
+    text: `Dear {name},\nYour cheque[ {cheque}] for {amount} could not be cleared by the bank, so the payment is still due.\nPlease contact us to arrange the payment.\n${SIGN}` },
   { key: 'paymentReceivedFull', group: 'Customer', label: 'Payment received (fully paid)', used: true,
-    when: 'A payment is recorded and the bill is now fully paid', vars: [V.name, V.amount, RECEIPT_VAR],
-    text: `Dear {name},\nWe have received your payment of {amount}.\nYour rental is now fully paid.[\n\nReceipt: {receipt}]\n\nThank you,\n${SIGN}` },
+    when: 'A payment is recorded and the bill is now fully paid', vars: [V.name, WHAT_VAR, V.amount, METHOD_VAR, RECEIPT_VAR],
+    text: `Dear {name},\nWe have received your {what} of {amount} {method}.\nYour rental is now fully paid.[\n\nReceipt: {receipt}]\n\nThank you,\n${SIGN}` },
   { key: 'pickupReminder', group: 'Customer', label: 'Pickup reminder', used: true,
     when: 'Every morning, for trips starting tomorrow', vars: [V.name, V.vehicle, V.start, { key: 'place', label: 'Pickup place', sample: 'Colombo' }],
     text: `Dear {name},\nYour vehicle is ready for pickup.\n\nVehicle: {vehicle}\nDate: {start}[\nPlace: {place}]\n\nWe look forward to serving you.\n${SIGN}` },
@@ -98,6 +127,40 @@ export const SMS_TEMPLATES: SmsTemplateInfo[] = [
   { key: 'vehicleHandedOver', group: 'Customer', label: 'Rental started (vehicle handed over)', used: true,
     when: 'When the rental is started (the pickup form is saved)', vars: [V.name, V.vehicle, { key: 'date', label: 'Return date and time', sample: '25 Dec 2026, 10:00 am' }],
     text: `Dear {name},\nYour rental has started. Vehicle {vehicle} has been handed over to you.[\n\nReturn: {date}]\n\nPlease drive safely and call us anytime for help.\n${SIGN}` },
+  { key: 'rentalStartedPaid', group: 'Customer', label: 'Rental started, with the payment at the pickup', used: true,
+    when: 'When the rental is started and money was taken at the handover (one text instead of two)',
+    vars: [V.name, V.vehicle, { key: 'started', label: 'Started on', sample: '3 Dec 2026' }, V.amount, METHOD_VAR,
+      { key: 'deposit', label: 'Of it, the security deposit', sample: 'Rs 50,000' }, V.balance, { key: 'date', label: 'Return date and time', sample: '25 Dec 2026, 10:00 am' }, RECEIPT_VAR],
+    text: `Dear {name},\nYour rental has started on {started}. Vehicle {vehicle} has been handed over to you.\n\nWe have received your payment of {amount} {method}[, of which {deposit} is the security deposit].[\nBalance due: {balance}][\nReturn: {date}][\n\nReceipt: {receipt}]\n\nPlease drive safely and call us anytime for help.\n${SIGN}` },
+  { key: 'customerDetailsRequest', group: 'Customer', label: 'Details needed for the agreement', used: true,
+    when: 'The booking → To complete → "Ask the customer" by SMS',
+    vars: [V.name, { key: 'booking', label: 'Booking number', sample: 'CRC-2026-BK10' }, { key: 'items', label: 'What is needed', sample: 'your address; your licence number' },
+      { key: 'photos', label: 'Photos needed', sample: 'NIC/passport and licence' }],
+    text: `Dear {name},\nFor your booking {booking} we need a few details.[\nPlease reply with: {items}.][\nPlease WhatsApp photos of your {photos} to 071 733 3313.]\n\nThank you,\n${SIGN}` },
+  { key: 'eagreementLink', group: 'Customer', label: 'e-Agreement link', used: true,
+    when: 'e-Agreements → Send by SMS (sent by the server; the link is never kept in the SMS log)',
+    vars: [{ key: 'first', label: 'First name', sample: 'Kumari' }, { key: 'reference', label: 'Agreement reference', sample: 'EAG-2026-0042' },
+      { key: 'link', label: 'Agreement link', sample: 'https://ceylonrentacars.lk/booking-agreement/...' }, { key: 'until', label: 'Open until', sample: '10 Dec, 18:00' }],
+    required: ['link'],
+    text: `Ceylon Rent A Cars: Hi {first}, please review your booking agreement {reference}: {link} - open it until {until}. You will confirm with a one-time SMS code. Never share the code with anyone.` },
+  { key: 'eagreementReminder', group: 'Customer', label: 'e-Agreement reminder', used: true, when: 'Before the agreement deadline, while the customer has not decided (server)',
+    vars: [{ key: 'reference', label: 'Agreement reference', sample: 'EAG-2026-0042' }, { key: 'until', label: 'Deadline', sample: '10 Dec, 18:00' }, { key: 'site', label: 'Website', sample: 'ceylonrentacars.lk' }],
+    text: `Ceylon Rent A Cars: your booking agreement {reference} is waiting for your decision until {until}. Open the link we sent, or "My bookings" on {site}. We never ask for the SMS code by phone.` },
+  { key: 'eagreementAdvanceReminder', group: 'Customer', label: 'e-Agreement advance reminder', used: true, when: 'Before the advance deadline of a signed agreement (server)',
+    vars: [{ key: 'reference', label: 'Agreement reference', sample: 'EAG-2026-0042' }, { key: 'until', label: 'Deadline', sample: '10 Dec, 18:00' }],
+    text: `Ceylon Rent A Cars: the advance for booking agreement {reference} is due by {until}. Payment details are on your agreement page. Your booking is confirmed only after we verify the payment.` },
+  { key: 'portalOtp', group: 'Customer', label: 'Customer portal sign-in code', used: true, when: 'A customer signs in to "My bookings" on the website (server; the code is never logged)',
+    vars: [V.code], required: ['code'],
+    text: `{code} is your Ceylon Rent A Cars sign-in code. It expires in 10 minutes. Never share it with anyone.` },
+  { key: 'rentalStartedTransfer', group: 'Customer', label: 'Rental started, bank transfer at the pickup not received yet', used: true,
+    when: 'When the rental is started and the customer paid by bank transfer / online at the handover — the receipt follows once Finance verifies it',
+    vars: [V.name, V.vehicle, { key: 'started', label: 'Started on', sample: '3 Dec 2026' }, V.amount, { key: 'method', label: 'How it was paid', sample: 'bank transfer' },
+      { key: 'deposit', label: 'Of it, the security deposit', sample: 'Rs 50,000' }, { key: 'date', label: 'Return date and time', sample: '25 Dec 2026, 10:00 am' }],
+    text: `Dear {name},\nYour rental has started on {started}. Vehicle {vehicle} has been handed over to you.\n\nWe have noted your {method} of {amount}[, of which {deposit} is the security deposit]. We will confirm once it is received.[\nReturn: {date}]\n\nPlease drive safely and call us anytime for help.\n${SIGN}` },
+  { key: 'transferConfirmed', group: 'Customer', label: 'Bank transfer received (confirmed)', used: true,
+    when: 'Finance verifies a bank transfer / online payment noted at the handover — with the receipt',
+    vars: [V.name, V.amount, { key: 'method', label: 'How it was paid', sample: 'bank transfer' }, V.balance, RECEIPT_VAR],
+    text: `Dear {name},\nYour {method} of {amount} has been received. Your payment is confirmed.[\nBalance due: {balance}][\n\nReceipt: {receipt}]\n\nThank you,\n${SIGN}` },
   { key: 'extraCharge', group: 'Customer', label: 'Extra charge', used: false, when: '—', vars: [V.name, V.amount, { key: 'reason', label: 'Reason', sample: 'extra km' }],
     text: `Dear {name},\nAn additional charge applies to your rental.\n\nFor: {reason}\nAmount: {amount}\n\nKindly settle it at your convenience.\n${SIGN}` },
   { key: 'depositRefund', group: 'Customer', label: 'Deposit refund', used: false, when: '—', vars: [V.name, V.amount],
@@ -108,6 +171,16 @@ export const SMS_TEMPLATES: SmsTemplateInfo[] = [
     text: `Dear {name},\nThank you for choosing us. We hope you enjoyed your rental.[\n\nTell us how it went: {link}]\n\n${SIGN}` },
 
   // ── Vehicle owner ─────────────────────────────────────────────────────────
+  { key: 'partnerNeedsInfo', group: 'Vehicle owner', label: 'Listing application: more details needed', used: true, when: 'Partner applications → Ask for more',
+    vars: [{ key: 'vehicle', label: 'Vehicle number', sample: 'CBW-0242' }, { key: 'ref', label: 'Application number', sample: 'PA-1042' }, { key: 'ask', label: 'What is needed', sample: 'the revenue licence' }],
+    text: `Ceylon Rent A Cars: about your vehicle {vehicle} ({ref}) we need: {ask}. Please reply at ceylonrentacars.com/list-your-vehicle` },
+  { key: 'partnerRejected', group: 'Vehicle owner', label: 'Listing application: not accepted', used: true, when: 'Partner applications → Reject',
+    vars: [{ key: 'vehicle', label: 'Vehicle number', sample: 'CBW-0242' }, { key: 'ref', label: 'Application number', sample: 'PA-1042' }],
+    text: `Ceylon Rent A Cars: thank you for applying to list {vehicle} ({ref}). We can not accept it at this time. Details: ceylonrentacars.com/list-your-vehicle` },
+  { key: 'partnerApproved', group: 'Vehicle owner', label: 'Listing application: approved', used: true, when: 'Partner applications → Approve (with the new owner login, when one is made)',
+    vars: [{ key: 'vehicle', label: 'Vehicle number', sample: 'CBW-0242' }, { key: 'site', label: 'Owner sign-in page', sample: 'https://admin.ceylonrentacars.lk' },
+      { key: 'username', label: 'Username', sample: 'kamal.perera' }, { key: 'password', label: 'Temporary password', sample: 'x7Pq2mRt' }],
+    text: `Ceylon Rent A Cars: your vehicle {vehicle} is approved - welcome aboard![ Owner account: {site} Username: {username} Temporary password: {password} (change it when you sign in).]` },
   { key: 'ownerVehicleBooked', group: 'Vehicle owner', label: 'Car booked', used: true,
     when: 'A booking is saved on their car (no amount for a fixed-amount car)', vars: [V.owner, V.vehicle, V.start, V.end, V.amount],
     text: `Dear {owner},\nGood news - your vehicle has been booked.\n\nVehicle: {vehicle}\nPeriod: {start} to {end}[\nAmount: {amount}]\n\n${SIGN}` },
@@ -252,24 +325,50 @@ export function smsUnits(text: string): { chars: number; units: number; unicode:
 
 // ── The texts, as the rest of the app calls them ────────────────────────────
 export const smsTemplates = {
-  bookingConfirmation: (name: string, vehicle: string, start: string, end: string, total: number) =>
-    smsText('bookingConfirmation', { name, vehicle, start, end, total: rs(total) }),
+  /** with the booking confirmation link when there is one (a text saved before the link was part of it gets it added at the end) */
+  bookingConfirmation: (name: string, vehicle: string, start: string, end: string, total: number, receipt?: string) => {
+    const t = smsText('bookingConfirmation', { name, vehicle, start, end, total: rs(total), receipt: receipt ?? '' });
+    return receipt && !t.includes(receipt) ? `${t}\n\nView your booking confirmation:\n${receipt}` : t;
+  },
+  /** what the customer is asked for (items) and the photos to WhatsApp (empty = none) */
+  customerDetailsRequest: (name: string, booking: string, items: string, photos: string) =>
+    smsText('customerDetailsRequest', { name, booking, items, photos }),
+  partnerNeedsInfo: (vehicle: string, ref: string, ask: string) => smsText('partnerNeedsInfo', { vehicle, ref, ask }),
+  partnerRejected: (vehicle: string, ref: string) => smsText('partnerRejected', { vehicle, ref }),
+  partnerApproved: (vehicle: string, login?: { site: string; username: string; password: string }) =>
+    smsText('partnerApproved', { vehicle, site: login?.site ?? '', username: login?.username ?? '', password: login?.password ?? '' }),
   bookingModified: (name: string, vehicle: string, start: string, end: string) =>
     smsText('bookingModified', { name, vehicle, start, end }),
   bookingCancelled: (name: string, vehicle: string) => smsText('bookingCancelled', { name, vehicle }),
   /** with the filled receipt's link when there is one (a text saved before the link existed gets it added at the end) */
-  paymentReceived: (name: string, amount: number, balance: number, receipt?: string) => {
-    const t = balance > 0 ? smsText('paymentReceived', { name, amount: rs(amount), balance: rs(balance), receipt: receipt ?? '' })
-      : smsText('paymentReceivedFull', { name, amount: rs(amount), receipt: receipt ?? '' });
+  paymentReceived: (name: string, amount: number, balance: number, receipt?: string, how: { kind?: string; method?: string } = {}) => {
+    const v = { name, amount: rs(amount), what: whatPaid(how.kind), method: methodPhrase(how.method), receipt: receipt ?? '' };
+    const t = (balance > 0 ? smsText('paymentReceived', { ...v, balance: rs(balance) }) : smsText('paymentReceivedFull', v)).replace(/ +\./g, '.');   // no method known: "your payment."
     return receipt && !t.includes(receipt) ? `${t}\n\nReceipt: ${receipt}` : t;
   },
   paymentReminder: (name: string, balance: number) => smsText('paymentReminder', { name, balance: rs(balance) }),
   pickupReminder: (name: string, vehicle: string, start: string, location?: string) => smsText('pickupReminder', { name, vehicle, start, place: location }),
   vehicleHandedOver: (name: string, vehicle: string, date?: string) => smsText('vehicleHandedOver', { name, vehicle, date: date ?? '' }),
+  /** the rental started; the customer says they paid by bank transfer / online — not received yet */
+  rentalStartedTransfer: (name: string, vehicle: string, started: string, p: { amount: number; method?: string; deposit: number }, date?: string) =>
+    smsText('rentalStartedTransfer', { name, vehicle, started, amount: rs(p.amount), method: transferWord(p.method), deposit: p.deposit > 0 ? rs(p.deposit) : '', date: date ?? '' }),
+  /** Finance verified the transfer: confirmed, with the receipt */
+  transferConfirmed: (name: string, amount: number, method: string | undefined, balance: number, receipt?: string) =>
+    smsText('transferConfirmed', { name, amount: rs(amount), method: transferWord(method), balance: balance > 0 ? rs(balance) : '', receipt: receipt ?? '' }),
+  /** the rental started and money was handed over: total (deposit included), the deposit part, what's still due (0 = left out) */
+  rentalStartedPaid: (name: string, vehicle: string, started: string, p: { amount: number; method?: string; deposit: number; balance: number }, date?: string, receipt?: string) =>
+    smsText('rentalStartedPaid', { name, vehicle, started, amount: rs(p.amount), method: methodPhrase(p.method), deposit: p.deposit > 0 ? rs(p.deposit) : '',
+      balance: p.balance > 0 ? rs(p.balance) : '', date: date ?? '', receipt: receipt ?? '' }).replace(/ +\./g, '.').replace(/ +,/g, ','),
   /** balance 0 = paid in full (the Balance due line is left out) */
   /** "we've received the vehicle — the final bill follows" (the team recorded the return; Finance completes the bill) */
   returnReceived: (name: string, vehicle: string, date: string) => smsText('returnReceived', { name, vehicle, date }),
-  paymentReceipt: (name: string, number: string, receipt: string) => smsText('paymentReceipt', { name, number, receipt }),
+  paymentReceipt: (name: string, number: string, receipt: string, how: { kind?: string; method?: string; amount?: number } = {}) =>
+    smsText('paymentReceipt', { name, number, receipt, what: whatPaid(how.kind), amount: how.amount != null ? rs(how.amount) : '', method: methodPhrase(how.method) }).replace(/ of  /g, ' ').replace(/ +:/g, ':'),
+  chequeReceived: (name: string, amount: number, kind: string, cheque?: string) =>
+    smsText('chequeReceived', { name, amount: rs(amount), what: whatPaid(kind), cheque: cheque ?? '' }),
+  chequeCleared: (name: string, amount: number, balance: number, cheque?: string, receipt?: string) =>
+    smsText('chequeCleared', { name, amount: rs(amount), cheque: cheque ?? '', balance: balance > 0 ? rs(balance) : '', receipt: receipt ?? '' }),
+  chequeBounced: (name: string, amount: number, cheque?: string) => smsText('chequeBounced', { name, amount: rs(amount), cheque: cheque ?? '' }),
   /** the final bill; balance 0 = paid in full (that line is left out). With the invoice link, the feedback link is left
    *  out (one link keeps the text short) */
   rentalCompleted: (name: string, vehicle: string, total: number, paid: number, balance: number, invoice?: string, link = 'ceylonrentacars.lk/feedback') =>

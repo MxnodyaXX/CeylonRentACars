@@ -11,6 +11,7 @@ import { useOwnerMoney } from '../../lib/ownerMoney';
 import { HIDDEN_CONTACT, useCustomerPrivacy } from '../../lib/ownerPrivacy';
 import { durationLabel } from '../../lib/rentalPeriod';
 import { missingInfo, shownStatus } from '../../lib/bookingRecord';
+import { beforeBooks, useBooksFrom } from '../../lib/companyFinance';
 import type { Booking, Owner, Vehicle } from '../../types';
 
 /* ---------- formatting ---------- */
@@ -241,14 +242,18 @@ interface CardProps {
   onRemove?: () => void;
 }
 
-const shell = (b: Booking) =>
-  `group bg-white rounded-2xl border transition-all cursor-pointer hover:shadow-card-hover ${
-    b.status === 'Ongoing' ? 'border-emerald-200' : 'border-navy-100 hover:border-navy-200'
-  } ${b.status === 'Cancelled' ? 'opacity-70' : ''}`;
+/** old: taken before the books start date (Company accounts) — shown grey, apart from the current bookings */
+const shell = (b: Booking, old: boolean) =>
+  `group relative rounded-2xl border transition-all cursor-pointer hover:shadow-card-hover ${old ? 'bg-navy-100/70 grayscale-[60%]' : 'bg-white'} ${
+    b.status === 'Ongoing' && !old ? 'border-emerald-200' : old ? 'border-navy-200' : 'border-navy-100 hover:border-navy-200'
+  } ${b.status === 'Cancelled' || old ? 'opacity-70 hover:opacity-100' : ''}`;
 
 function Frame({ b, onOpen, children, className = '' }: { b: Booking; onOpen: () => void; children: ReactNode; className?: string }) {
+  const from = useBooksFrom();
+  const old = beforeBooks(b.createdAt, from);
   return (
-    <article role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }} className={`${shell(b)} ${className}`}>
+    <article role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }} className={`${shell(b, old)} ${className}`}
+             title={old ? `Taken before the books start (${from}) — not in Company accounts` : undefined}>
       {children}
     </article>
   );

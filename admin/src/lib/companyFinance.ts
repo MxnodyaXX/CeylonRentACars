@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { create } from 'zustand';
 import { supabase, supabaseEnabled } from './supabase';
 import { useAuthStore } from '../store/useAuthStore';
@@ -20,6 +21,8 @@ export interface FinanceSettings {
   approvalAbove: number;
   /** the usual account for each payment method — used when a payment doesn't name one */
   methodAccounts: Record<string, string>;
+  /** the books start here (YYYY-MM-DD): Company accounts leaves out everything before it — older bookings, payouts, expenses, transfers */
+  booksFrom?: string;
 }
 const DEFAULT_SETTINGS: FinanceSettings = { approvalAbove: 25000, methodAccounts: {} };
 
@@ -87,10 +90,10 @@ export const useCompanyFinance = create<FinanceState>()((set, get) => ({
     ]);
     // before 18_company_accounts.sql is run the tables don't exist — the page still shows what it can
     [a, e, t, c].forEach((r) => r.error && console.warn('[company finance]', r.error.message));
-    const v = (s.data?.value ?? {}) as { approval_above?: number; method_accounts?: Record<string, string> };
+    const v = (s.data?.value ?? {}) as { approval_above?: number; method_accounts?: Record<string, string>; books_from?: string };
     set({
       accounts: (a.data ?? []).map(accFrom), expenses: (e.data ?? []).map(expFrom), transfers: (t.data ?? []).map(trFrom), closes: (c.data ?? []).map(closeFrom),
-      settings: { approvalAbove: Number(v.approval_above ?? 25000), methodAccounts: v.method_accounts ?? {} }, loaded: true,
+      settings: { approvalAbove: Number(v.approval_above ?? 25000), methodAccounts: v.method_accounts ?? {}, ...(v.books_from ? { booksFrom: v.books_from } : {}) }, loaded: true,
     });
   },
 
@@ -108,7 +111,7 @@ export const useCompanyFinance = create<FinanceState>()((set, get) => ({
 
   saveSettings: async (st) => {
     if (!supabaseEnabled) { const d = demoRead(); d.settings = st; demoWrite(d); return get().refresh(); }
-    check(await supabase.from('app_settings').upsert({ key: 'company_finance', value: { approval_above: st.approvalAbove, method_accounts: st.methodAccounts }, updated_at: new Date().toISOString() }, { onConflict: 'key' }));
+    check(await supabase.from('app_settings').upsert({ key: 'company_finance', value: { approval_above: st.approvalAbove, method_accounts: st.methodAccounts, books_from: st.booksFrom || null }, updated_at: new Date().toISOString() }, { onConflict: 'key' }));
     return get().refresh();
   },
 
@@ -187,3 +190,15 @@ export const useCompanyFinance = create<FinanceState>()((set, get) => ({
 /** The account a payment went to: the one recorded, else the method's usual account */
 export const accountFor = (method: string | undefined, accountId: string | undefined, s: FinanceSettings) =>
   accountId || (method ? s.methodAccounts[method] : undefined) || undefined;
+
+let booksFromAsked = false;
+/** The books start date (Company accounts → Accounts → Settings), loaded once if no page has loaded the finance settings yet */
+export function useBooksFrom(): string | undefined {
+  const loaded = useCompanyFinance((s) => s.loaded);
+  const from = useCompanyFinance((s) => s.settings.booksFrom);
+  useEffect(() => { if (!loaded && !booksFromAsked) { booksFromAsked = true; void useCompanyFinance.getState().refresh().catch(() => { /* not readable: nothing greyed */ }); } }, [loaded]);
+  return from;
+}
+
+/** a booking taken before the books start date — kept, but not part of the current books */
+export const beforeBooks = (createdAt: string | undefined, from: string | undefined) => !!from && !!createdAt && createdAt.slice(0, 10) < from;

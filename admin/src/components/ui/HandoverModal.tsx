@@ -86,6 +86,9 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   const pkTotal = Math.max(0, Math.round(Number(pkRecv) || 0));
   const pkDeposit = pkDepOn ? Math.max(0, Math.round(Number(pkDep) || 0)) : 0;
   const pkRent = Math.max(0, pkTotal - pkDeposit);
+  // no money at the pickup while the bill isn't paid: why (asked, kept on the handover and in the history)
+  const [noPayWhy, setNoPayWhy] = useState('');
+  const [noPayOther, setNoPayOther] = useState('');
   // a company driver took the car to the customer (pickup) or brought it back (return) — charged on the bill, paid to the driver
   const drivers = useStore((s) => s.drivers);
   const allBookings = useStore((s) => s.bookings);
@@ -404,12 +407,16 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
     if (recover && rcRent === 'custom' && rcCustom.trim() === '') return setError('Enter the rent the customer owes.');
     if (recover && remaining > 0 && !owedAs) return setError(`${rs(remaining)} is still owed — choose to keep it as credit or write it off as bad debt.`);
     if (recover && writeOff > 0 && !writeOffWhy.trim()) return setError('Say why the amount is written off.');
+    const noPayAsked = kind === 'pickup' && pkTotal === 0 && price.due + drvFee > 0;
+    const noPayReason = noPayAsked ? (noPayWhy === 'Other' ? noPayOther.trim() : noPayWhy) : '';
+    if (noPayAsked && !noPayReason) return setError(`No payment was taken and ${rs(price.due + drvFee)} is still due — choose why (under Payment at the pickup).`);
     const list: HandoverChecklist = {
       at: new Date(at).toISOString(), by, ...(Number(odometer) > 0 ? { odometer: Number(odometer), ...(odoMeter !== 'odo' ? { meter: odoMeter } : {}) } : {}), fuel: fuel || '—', items,
       damage: damage.trim() || undefined, notes: notes.trim() || undefined,
       photos: photos.length ? photos : undefined, signature,
       ...(recover && rcReason ? { recovery: { reason: rcReason, details: rcDetails.trim(), policeRef: rcPolice.trim() || undefined, customerFlagged: rcFlag || undefined } } : {}),
       ...(isReturn && !recover && !canPay ? { billPending: true } : {}),
+      ...(noPayReason ? { noPaymentReason: noPayReason } : {}),
     };
     if (isReturn && canPay && chargeKm && kmMode === 'amount' && extraKm > 0 && !kmAlreadyCharged && kmAmountIn.trim() === '') return setError('Enter the agreed amount for the extra km (or untick "Charge it").');
     if (isReturn && canPay && settleDep && keep > 0 && !depNote.trim()) return setError('Say why part of the deposit is kept.');
@@ -490,12 +497,15 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
       });
     };
     if (kind === 'pickup') addDriverFee();
+    if (noPayReason) useStore.getState().logBookingActivity(b.id, { by, type: 'Payment', text: `No payment taken at the pickup — ${noPayReason}` });
     // pickup: the money handed over now — the rent part as a payment, the deposit part as the security deposit
     if (kind === 'pickup' && canPay && pkTotal > 0) {
       if (pkDeposit > pkTotal) return setError("The deposit part can't be more than the money received.");
       const ref = pkReceipt.trim() || undefined;
-      if (pkRent > 0) recordPayment(b.id, { kind: 'Payment', amount: pkRent, method: pkMethod, receiptNo: ref, by, note: 'Paid at the pickup' });
-      if (pkDeposit > 0) recordPayment(b.id, { kind: 'Deposit received', amount: pkDeposit, method: pkMethod, receiptNo: ref, by, note: 'Security deposit taken at the pickup' });
+      // one "rental started" text tells the customer about it (useStore → textRentalStarted); Finance verifies it reached the company
+      const how = { atPickup: true, silent: true, ...(isAdmin ? {} : { toVerify: true }) };
+      if (pkRent > 0) recordPayment(b.id, { kind: 'Payment', amount: pkRent, method: pkMethod, receiptNo: ref, by, note: 'Paid at the pickup', ...how });
+      if (pkDeposit > 0) recordPayment(b.id, { kind: 'Deposit received', amount: pkDeposit, method: pkMethod, receiptNo: ref, by, note: 'Security deposit taken at the pickup', ...how });
     }
     if (billMode && ret0) {
       const changed = [ret0.odometer !== list.odometer && `odometer ${ret0.odometer ?? '—'} → ${list.odometer ?? '—'}`, ret0.fuel !== list.fuel && `fuel ${ret0.fuel} → ${list.fuel}`].filter(Boolean);
@@ -776,7 +786,14 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                         {pkRent > 0 && <> · balance after: {rs(Math.max(0, price.due + drvFee - pkRent))}{price.due + drvFee - pkRent < 0 ? ` (${rs(pkRent - price.due - drvFee)} more than the bill)` : ''}</>}</>}
                   </p>
                 )}
+                {pkTotal > 0 && !isAdmin && /bank|transfer|online/i.test(pkMethod) && (
+                  <p className="text-[11px] text-sky-800 bg-sky-50 rounded-lg px-2.5 py-1.5">The customer is told the {/online/i.test(pkMethod) ? 'online payment' : 'transfer'} is being confirmed. The receipt goes to them once Finance verifies it has arrived (Payment checks).</p>
+                )}
+                {pkTotal === 0 && price.due + drvFee > 0 && <NoPayReason why={noPayWhy} setWhy={setNoPayWhy} other={noPayOther} setOther={setNoPayOther} due={price.due + drvFee} />}
               </div>
+            )}
+            {kind === 'pickup' && !canPay && price.due + drvFee > 0 && (
+              <div className="rounded-xl border border-navy-100 p-3"><NoPayReason why={noPayWhy} setWhy={setNoPayWhy} other={noPayOther} setOther={setNoPayOther} due={price.due + drvFee} /></div>
             )}
           </div>
 
@@ -1345,6 +1362,22 @@ function Fold({ title, hint, warn, children }: { title: string; hint?: string; w
         </span>
       </button>
       {seen && <div className={open ? 'px-3 pb-3' : 'hidden'}>{children}</div>}
+    </div>
+  );
+}
+
+/** Why no money was taken at the pickup while the bill isn't paid in full — a reason is needed to start the rental */
+const NO_PAY_REASONS = ['Customer pays at the return', 'Pay later — credit agreed', 'Company / monthly invoice', 'Paying by bank transfer — not received yet', 'Paid to the owner directly', 'Other'];
+function NoPayReason({ why, setWhy, other, setOther, due }: { why: string; setWhy: (v: string) => void; other: string; setOther: (v: string) => void; due: number }) {
+  return (
+    <div className="rounded-lg bg-amber-50 border border-amber-100 px-2.5 py-2 space-y-1.5">
+      <p className="text-xs text-amber-900"><b>No payment taken</b> and {rs(due)} is still due — why? <span className="text-amber-700">(needed to start the rental)</span></p>
+      <div className="flex flex-wrap gap-2">
+        <select className="input !py-1.5 !w-auto text-sm" value={why} onChange={(e) => setWhy(e.target.value)} aria-label="Why no payment at the pickup">
+          <option value="">Choose the reason…</option>{NO_PAY_REASONS.map((r) => <option key={r}>{r}</option>)}
+        </select>
+        {why === 'Other' && <input className="input !py-1.5 flex-1 min-w-[12rem] text-sm" value={other} placeholder="Say why" onChange={(e) => setOther(e.target.value)} />}
+      </div>
     </div>
   );
 }

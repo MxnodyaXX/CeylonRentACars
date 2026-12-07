@@ -322,6 +322,11 @@ export interface PaymentReport {
   handledNote?: string;
   /** the payment it became in the payment log */
   paymentId?: string;
+  /** a cheque (method 'Cheque'): pending verification and clearance until Finance marks it cleared (→ the payment log)
+   *  or not cleared (status 'rejected') */
+  chequeNo?: string;
+  bank?: string;
+  chequeDate?: string;  // yyyy-MM-dd, the date written on the cheque
 }
 
 export type PaymentKind = 'Payment' | 'Advance' | 'Refund' | 'Deposit received' | 'Deposit returned';
@@ -336,6 +341,12 @@ export interface PaymentEntry {
   by: string;
   /** the company account the money went into / came out of (Company accounts); missing = by the method's usual account */
   accountId?: string;
+  /** taken at the pickup (the handover form) — told to the customer in the "rental started" text */
+  atPickup?: boolean;
+  /** money taken by the team (e.g. at the handover): counted as paid, but Finance still has to confirm it reached the company */
+  toVerify?: boolean;
+  verifiedBy?: string;
+  verifiedAt?: string;
 }
 
 /** The company's cash box / bank accounts (security/18_company_accounts.sql) */
@@ -420,6 +431,8 @@ export interface HandoverChecklist {
   billPending?: boolean;
   billedAt?: string;
   billedBy?: string;
+  /** pickup: why no money was taken at the handover (asked when the bill isn't paid in full) */
+  noPaymentReason?: string;
 }
 
 export type RecoveryReason = 'Non-payment' | 'Fraud / false details' | 'Agreement broken' | 'Misuse / unsafe use' | 'Not returned on time' | 'Other';
@@ -861,6 +874,8 @@ export interface AppState {
   itemiseLegacy: (bookingId: string, entries: PaymentEntry[], by: string, from?: { kind: PaymentKind; amount: number }) => string | null;
   /** change the amount of a payment-log entry recorded wrongly (the totals follow; the old amount and the reason are kept) */
   correctPayment: (bookingId: string, entryId: string, amount: number, reason: string, by: string, kind?: PaymentKind) => string | null;
+  /** part of an advance / payment was really the security deposit: split it off as a "Deposit received" line (same date, method) */
+  splitDeposit: (bookingId: string, entryId: string, deposit: number, by: string) => string | null;
   /** A payout line marked Paid by hand but never actually paid: back to Pending so the monthly payout includes it */
   reopenPayout: (id: string) => void;
   /** Merge referrer spellings into one name on every booking and payout line (admin) — returns how many were changed */
@@ -897,7 +912,10 @@ export interface AppState {
   // ── Full booking record ──
   logBookingActivity: (id: string, entry: Omit<ActivityEntry, 'at'>, updates?: Partial<Booking>) => void;
   /** Returns the ledger entry id (pass id to record a known entry) */
-  recordPayment: (id: string, p: Omit<PaymentEntry, 'id' | 'at'> & { at?: string; id?: string }) => string | undefined;
+  /** silent: no payment text (the handover's "rental started" text tells the customer instead) */
+  recordPayment: (id: string, p: Omit<PaymentEntry, 'id' | 'at'> & { at?: string; id?: string; silent?: boolean }) => string | undefined;
+  /** Finance: a payment the team took (e.g. at the handover) has reached the company */
+  verifyPayment: (id: string, entryId: string, by: string) => string | null;
   settleDeposit: (id: string, s: { returned: number; deduction: number; method: string; notes?: string }, by: string) => void;
   /** Returns the charge id (pass id to create it with a known one) */
   addCharge: (id: string, c: Omit<ExtraCharge, 'id' | 'at' | 'status'> & { id?: string }) => string | undefined;
@@ -910,6 +928,11 @@ export interface AppState {
   reportPayment: (id: string, r: Pick<PaymentReport, 'kind' | 'amount' | 'method' | 'reference' | 'note'>, by: string) => void;
   /** Finance: record a reported payment in the payment log (into an account), or mark it not received */
   handlePaymentReport: (id: string, reportId: string, outcome: { record: { amount: number; method: string; receiptNo?: string; accountId?: string } } | { reject: string }, by: string) => string | null;
+  /** a cheque received: kept apart (not paid) until it clears; the customer is told it is pending clearance */
+  recordCheque: (id: string, c: { kind: 'Advance' | 'Payment'; amount: number; chequeNo?: string; bank?: string; chequeDate?: string; note?: string }, by: string) => void;
+  /** Finance: the cheque cleared → into the payment log (receipt + text), or it didn't (the customer told if asked) */
+  clearCheque: (id: string, reportId: string, by: string, accountId?: string) => string | null;
+  bounceCheque: (id: string, reportId: string, reason: string, tell: boolean, by: string) => string | null;
   recordHandover: (id: string, kind: 'pickup' | 'return', list: HandoverChecklist, location?: string) => void;
   /** Add / reverse a payout adjustment (owner offset) — the commission and owner totals follow */
   adjustOwnerPayout: (bookingId: string, a: Omit<PayoutAdjustment, 'id' | 'at'> & { id?: string }) => string | null;

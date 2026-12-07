@@ -12,11 +12,12 @@ import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToast';
 import { bookingNo, depositHeld } from '../lib/bookingRecord';
 import { bookingOverpaid } from '../lib/credit';
-import { completedOn, payoutDate, dueMonth, periodLabel, STATUS_INFO, useSettlements, linesFor, totalsOf } from '../lib/settlements';
+import { completedOn, payoutDate, dueMonth, periodLabel, STATUS_INFO, useSettlements, linesFor, totalsOf, statementInBooks } from '../lib/settlements';
 import { EXPENSE_CATEGORIES, PAY_METHODS, useCompanyFinance } from '../lib/companyFinance';
 import {
   KIND_LABEL, balances, buildLedger, checks, heldForOthers, incomeBy, monthlyTrend, periodFigures, receivables, utilisation,
   type Books, type LedgerKind,
+  fromBooksStart,
 } from '../lib/ledger';
 import type { CompanyAccount } from '../types';
 import FigureExplain, { type FigureKey } from '../components/ui/FigureExplain';
@@ -73,6 +74,9 @@ function Row({ label, amount, before, detail, strong, minus, invert, onClick }: 
   );
 }
 
+/** a date is in the books (on or after the books start date, if one is set) */
+const inBooksOf = (from?: string) => (date: string) => !from || date >= from;
+
 export default function CompanyAccounts() {
   const st = useStore();
   const admin = useAuthStore((s) => s.isAdmin());
@@ -88,10 +92,10 @@ export default function CompanyAccounts() {
   const [compare, setCompare] = useState(true);
   useEffect(() => { fin.refresh(); settle.refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const books: Books = useMemo(() => companyBooks({
+  const books: Books = useMemo(() => fromBooksStart(companyBooks({
     bookings: st.bookings, commissions: st.commissions, expenses: st.expenses, vehicles: st.vehicles, owners: st.owners,
     settlements: settle.list, accounts: fin.accounts, companyExpenses: fin.expenses, transfers: fin.transfers, settings: fin.settings, from: settle.from,
-  }), [st.bookings, st.commissions, st.expenses, st.vehicles, st.owners, settle.list, settle.from, fin.accounts, fin.expenses, fin.transfers, fin.settings]);
+  })), [st.bookings, st.commissions, st.expenses, st.vehicles, st.owners, settle.list, settle.from, fin.accounts, fin.expenses, fin.transfers, fin.settings]);
   const ledger = useMemo(() => buildLedger(books), [books]);
   const { start, end } = rangeOf(pk, custom);
   const prev = previousOf(start, end);
@@ -106,7 +110,7 @@ export default function CompanyAccounts() {
 
   return (
     <div>
-      <Header title="Company accounts" subtitle="The company's books — whose money we hold, what we earned, what's owed in and out" />
+      <Header title="Company accounts" subtitle={`The company's books — whose money we hold, what we earned, what's owed in and out${fin.settings.booksFrom ? ` · from ${fmtDay(fin.settings.booksFrom)} (Accounts → Settings)` : ''}`} />
 
       <div className="flex flex-wrap items-center gap-2 mb-4">
         <div className="flex gap-1 bg-navy-50 rounded-xl p-1 text-sm font-semibold overflow-x-auto">
@@ -154,12 +158,13 @@ function Overview({ books, ledger, f, fp, bal, held, own, start, end, periodText
   const [by, setBy] = useState<'car' | 'owner' | 'type' | 'channel'>('owner');
   const groups = useMemo(() => incomeBy(books, start, end, by), [books, start, end, by]);
   const util = useMemo(() => utilisation(books, start, end), [books, start, end]);
-  const due = dueMonth();
+  const due = dueMonth(new Date(), books.settings.booksFrom);
   const payoutDue = payoutDate(due, settle.payoutDay);
   const issues = useMemo(() => checks(books, ledger, payoutDue), [books, ledger, payoutDue]);
   const data = { bookings: books.bookings, commissions: books.commissions, expenses: books.expenses, vehicles: books.vehicles, owners: books.owners };
   const ownerRows = books.owners.map((o) => {
-    const s = settle.list.find((x) => x.ownerId === o.id && x.period === due);
+    // a statement already prepared — only if it is in the books (not one made of trips before the books start)
+    const s = settle.list.find((x) => x.ownerId === o.id && x.period === due && statementInBooks(x, books.settings.booksFrom));
     return { o, s, net: s ? s.net : totalsOf(linesFor(o.id, due, data, books.from)).net };
   }).filter((r) => r.s || r.net);
   const depositsToReturn = books.bookings.filter((b) => b.status === 'Completed' && depositHeld(b) > 0);
@@ -367,7 +372,9 @@ function LedgerTab({ books, ledger, start, end, periodText }: { books: Books; le
   const [acc, setAcc] = useState('');
   const [q, setQ] = useState('');
   const accName = (id?: string) => (id ? books.accounts.find((a) => a.id === id)?.name ?? 'Unknown account' : 'Not assigned');
-  const rows = ledger.filter((e) => e.date >= start && e.date <= end && (!kind || e.kind === kind) && (!acc || (acc === 'none' ? !e.accountId : e.accountId === acc))
+  // an account's lines from before its opening date are not part of it (the opening balance stands for them) — hidden, like in its balance
+  const beforeOpening = (e: (typeof ledger)[number]) => { const a = e.accountId ? books.accounts.find((x) => x.id === e.accountId) : undefined; return !!a && e.date < a.openingDate; };
+  const rows = ledger.filter((e) => e.date >= start && e.date <= end && !beforeOpening(e) && (!kind || e.kind === kind) && (!acc || (acc === 'none' ? !e.accountId : e.accountId === acc))
     && (!q || `${e.label} ${e.detail ?? ''} ${e.ref ?? ''} ${e.by ?? ''}`.toLowerCase().includes(q.toLowerCase())));
   const tin = rows.filter((e) => e.amount > 0).reduce((s, e) => s + e.amount, 0), tout = -rows.filter((e) => e.amount < 0).reduce((s, e) => s + e.amount, 0);
 
@@ -425,6 +432,7 @@ function LedgerTab({ books, ledger, start, end, periodText }: { books: Books; le
 
 function ExpensesTab({ admin }: { admin: boolean }) {
   const fin = useCompanyFinance();
+  const inBooks = inBooksOf(fin.settings.booksFrom);
   const [form, setForm] = useState({ date: iso(new Date()), category: EXPENSE_CATEGORIES[0], amount: '', description: '', accountId: '', private: false, paidNow: true });
   const [busy, setBusy] = useState(false);
   const [paying, setPaying] = useState<string | null>(null);
@@ -450,7 +458,7 @@ function ExpensesTab({ admin }: { admin: boolean }) {
     setBusy(false);
   };
   const run = async (fn: () => Promise<void>, done: string) => { try { await fn(); toast.success(done); } catch (e) { toast.error('Not saved', (e as Error).message); } };
-  const groups = (['pending', 'approved', 'paid', 'rejected'] as const).map((s) => ({ s, list: fin.expenses.filter((e) => e.status === s) })).filter((g) => g.list.length);
+  const groups = (['pending', 'approved', 'paid', 'rejected'] as const).map((s) => ({ s, list: fin.expenses.filter((e) => e.status === s && inBooks(e.paidOn ?? e.date)) })).filter((g) => g.list.length);
   const TITLE = { pending: 'Waiting for Brian', approved: 'Approved — to pay', paid: 'Paid', rejected: 'Rejected' };
 
   return (
@@ -515,10 +523,13 @@ function ExpensesTab({ admin }: { admin: boolean }) {
 
 function AccountsTab({ admin, bal }: { admin: boolean; bal: ReturnType<typeof balances> }) {
   const fin = useCompanyFinance();
+  const inBooks = inBooksOf(fin.settings.booksFrom);
   const blank = { name: '', kind: 'bank' as CompanyAccount['kind'], bankName: '', accountNo: '', openingBalance: 0, openingDate: '2026-10-01', active: true };
   const [edit, setEdit] = useState<(typeof blank & { id?: string }) | null>(null);
   const [tr, setTr] = useState({ date: iso(new Date()), fromAccount: '', toAccount: '', amount: '', note: '' });
   const [limit, setLimit] = useState(String(fin.settings.approvalAbove));
+  const [booksFrom, setBooksFrom] = useState(fin.settings.booksFrom ?? '');
+  useEffect(() => { setBooksFrom(fin.settings.booksFrom ?? ''); }, [fin.settings.booksFrom]);
   const run = async (fn: () => Promise<void>, done: string) => { try { await fn(); toast.success(done); return true; } catch (e) { toast.error('Not saved', (e as Error).message); return false; } };
   const ICON = { cash: Banknote, bank: Landmark, card: Wallet, online: Wallet };
 
@@ -582,9 +593,9 @@ function AccountsTab({ admin, bal }: { admin: boolean; bal: ReturnType<typeof ba
             <button type="button" className="btn-primary !py-1.5 text-sm sm:col-span-2" disabled={!tr.fromAccount || !tr.toAccount || !(Number(tr.amount) > 0)}
               onClick={() => run(() => fin.addTransfer({ date: tr.date, fromAccount: tr.fromAccount, toAccount: tr.toAccount, amount: Number(tr.amount), note: tr.note || undefined }), 'Transfer recorded').then((ok) => ok && setTr({ ...tr, amount: '', note: '' }))}>Record transfer</button>
           </div>
-          {fin.transfers.length > 0 && (
+          {fin.transfers.some((t) => inBooks(t.date)) && (
             <div className="mt-4 divide-y divide-navy-50 text-xs">
-              {fin.transfers.slice(0, 10).map((t) => (
+              {fin.transfers.filter((t) => inBooks(t.date)).slice(0, 10).map((t) => (
                 <p key={t.id} className="py-1.5 flex justify-between gap-2"><span>{fmtDay(t.date)} · {fin.accounts.find((a) => a.id === t.fromAccount)?.name} → {fin.accounts.find((a) => a.id === t.toAccount)?.name}{t.note ? ` · ${t.note}` : ''} · {t.byName}</span><b>{rs(t.amount)}</b></p>
               ))}
             </div>
@@ -613,6 +624,17 @@ function AccountsTab({ admin, bal }: { admin: boolean; bal: ReturnType<typeof ba
             {admin && <button type="button" className="btn-secondary !py-2 text-sm" disabled={Number(limit) === fin.settings.approvalAbove}
               onClick={() => run(() => fin.saveSettings({ ...fin.settings, approvalAbove: Math.max(0, Number(limit) || 0) }), 'Approval limit saved')}>Save</button>}
           </div>
+          <div className="rounded-xl bg-amber-50/60 border border-amber-100 p-3">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="text-xs text-navy-500">Books start on
+                <input type="date" className="input !py-1.5 mt-1" disabled={!admin} value={booksFrom} onChange={(e) => setBooksFrom(e.target.value)} />
+              </label>
+              {admin && <button type="button" className="btn-secondary !py-2 text-sm" disabled={booksFrom === (fin.settings.booksFrom ?? '')}
+                onClick={() => run(() => fin.saveSettings({ ...fin.settings, booksFrom: booksFrom || undefined }), booksFrom ? `Books start on ${fmtDay(booksFrom)}` : 'Books start date cleared')}>Save</button>}
+              {admin && fin.settings.booksFrom && <button type="button" className="text-xs text-navy-500 underline pb-2.5" onClick={() => setBooksFrom('')}>Clear</button>}
+            </div>
+            <p className="text-[11px] text-navy-500 mt-1.5">Company accounts leaves out everything before this date — bookings taken before it (with their payments, deposits and owner shares), vehicle and company expenses, owner payouts and transfers. Nothing is deleted: clear the date to see it all again. Accounts opened earlier count from this date.</p>
+          </div>
           {!admin && <p className="text-[11px] text-navy-400">Only an admin changes these.</p>}
         </section>
       </div>
@@ -624,6 +646,7 @@ function AccountsTab({ admin, bal }: { admin: boolean; bal: ReturnType<typeof ba
 
 function MonthsTab({ books, ledger, admin, bal, held }: { books: Books; ledger: ReturnType<typeof buildLedger>; admin: boolean; bal: ReturnType<typeof balances>; held: ReturnType<typeof heldForOthers> }) {
   const fin = useCompanyFinance();
+  const inBooks = inBooksOf(fin.settings.booksFrom);
   const now = new Date();
   const months: string[] = [];
   for (let d = new Date(`${books.from}T00:00:00`); d <= now; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
@@ -666,11 +689,11 @@ function MonthsTab({ books, ledger, admin, bal, held }: { books: Books; ledger: 
           );
         })}
       </div>
-      {fin.closes.length > 0 && (
+      {fin.closes.some((c) => inBooks(`${c.period}-31`)) && (
         <details className="mt-4 text-xs"><summary className="cursor-pointer text-navy-500">Saved figures of closed months</summary>
           <div className="overflow-x-auto mt-2"><table className="min-w-[40rem] w-full">
             <thead><tr className="text-navy-400 text-left"><th className="py-1">Month</th>{SUM.map(([, l]) => <th key={l} className="text-right">{l}</th>)}</tr></thead>
-            <tbody>{fin.closes.map((c) => <tr key={c.period} className="border-t border-navy-50"><td className="py-1">{periodLabel(c.period)}</td>{SUM.map(([k]) => <td key={k} className="text-right">{rs(c.summary[k] ?? 0)}</td>)}</tr>)}</tbody>
+            <tbody>{fin.closes.filter((c) => inBooks(`${c.period}-31`)).map((c) => <tr key={c.period} className="border-t border-navy-50"><td className="py-1">{periodLabel(c.period)}</td>{SUM.map(([k]) => <td key={k} className="text-right">{rs(c.summary[k] ?? 0)}</td>)}</tr>)}</tbody>
           </table></div>
         </details>
       )}
