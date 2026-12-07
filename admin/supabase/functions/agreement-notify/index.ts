@@ -16,6 +16,14 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { serviceClient, staffCaller, unauthorized } from "../_shared/staff.ts";
 import { sendTextLk } from "../_shared/textlk.ts";
+import { smsText } from "../_shared/smsText.ts";
+
+// the wording: Settings → SMS templates (the same defaults as the admin app)
+const DEFAULTS = {
+  eagreementLink: "Ceylon Rent A Cars: Hi {first}, please review your booking agreement {reference}: {link} - open it until {until}. You will confirm with a one-time SMS code. Never share the code with anyone.",
+  eagreementReminder: 'Ceylon Rent A Cars: your booking agreement {reference} is waiting for your decision until {until}. Open the link we sent, or "My bookings" on {site}. We never ask for the SMS code by phone.',
+  eagreementAdvanceReminder: "Ceylon Rent A Cars: the advance for booking agreement {reference} is due by {until}. Payment details are on your agreement page. Your booking is confirmed only after we verify the payment.",
+};
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -63,9 +71,8 @@ serve(async (req) => {
     if (error) return json({ ok: false, error: error.message }, 500);
     let sent = 0;
     for (const d of (due ?? []) as { agreement_id: string; reference: string; phone: string; deadline: string; kind: string; hours: number }[]) {
-      const msg = d.kind === "agreement"
-        ? `Ceylon Rent A Cars: your booking agreement ${d.reference} is waiting for your decision until ${lk(d.deadline)}. Open the link we sent, or "My bookings" on ${SITE.replace(/^https?:\/\//, "")}. We never ask for the SMS code by phone.`
-        : `Ceylon Rent A Cars: the advance for booking agreement ${d.reference} is due by ${lk(d.deadline)}. Payment details are on your agreement page. Your booking is confirmed only after we verify the payment.`;
+      const key = d.kind === "agreement" ? "eagreementReminder" : "eagreementAdvanceReminder";
+      const msg = await smsText(db, key, DEFAULTS[key], { reference: d.reference, until: lk(d.deadline), site: SITE.replace(/^https?:\/\//, "") });
       const r = await text(d.agreement_id, d.phone, msg, d.kind === "agreement" ? "eagreementReminder" : "eagreementAdvanceReminder", "reminder", { kind: d.kind, hours: d.hours });
       if (r.ok) sent++;
     }
@@ -91,8 +98,7 @@ serve(async (req) => {
   const s = sent as { token: string; path: string; expires_at: string; reference: string };
   const c = contact as { phone: string; name: string };
   const first = String(c.name ?? "").trim().split(/\s+/)[0] || "there";
-  const msg = `Ceylon Rent A Cars: Hi ${first}, please review your booking agreement ${s.reference}: ${SITE}${s.path} - open it until ${lk(s.expires_at)}. ` +
-    `You'll confirm with a one-time SMS code. Never share the code with anyone.`;
+  const msg = await smsText(db, "eagreementLink", DEFAULTS.eagreementLink, { first, reference: s.reference, link: `${SITE}${s.path}`, until: lk(s.expires_at) }, ["link"]);
   const r = await text(agreementId, c.phone, msg, "eagreementLink", "link");
   return json({ ok: r.ok, reference: s.reference, expires_at: s.expires_at, error: r.ok ? null : "The SMS gateway didn't accept it — try again, or send it by WhatsApp." });
 });

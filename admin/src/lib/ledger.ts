@@ -1,4 +1,4 @@
-import type { Booking, Commission, CompanyAccount, CompanyExpense, AccountTransfer, Expense, Owner, OwnerSettlement, Vehicle } from '../types';
+import type { Booking, Commission, CompanyAccount, CompanyExpense, AccountTransfer, Expense, Owner, OwnerPayment, OwnerSettlement, Vehicle } from '../types';
 import { bookingNo, depositHeld, ledgerOf } from './bookingRecord';
 import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue, bookingOverpaid, bookingPaid } from './credit';
 import { channelOf } from './channels';
@@ -66,6 +66,8 @@ export const KIND_LABEL: Record<LedgerKind, string> = {
 export interface Books {
   bookings: Booking[]; commissions: Commission[]; expenses: Expense[]; vehicles: Vehicle[]; owners: Owner[];
   settlements: OwnerSettlement[]; accounts: CompanyAccount[]; companyExpenses: CompanyExpense[]; transfers: AccountTransfer[];
+  /** money paid to owners before their monthly payout (the statement then pays only the rest) */
+  ownerPayments?: OwnerPayment[];
   settings: FinanceSettings; from: string;   // owner payouts start date
 }
 
@@ -93,6 +95,7 @@ export function fromBooksStart(d: Books): Books {
     settlements: d.settlements.filter((x) => day(x.paidAt) >= s),
     companyExpenses: d.companyExpenses.filter((e) => (e.paidOn ?? e.date) >= s),
     transfers: d.transfers.filter((t) => t.date >= s),
+    ownerPayments: (d.ownerPayments ?? []).filter((p) => p.paidOn >= s),
     accounts: d.accounts.map((a) => (a.openingDate < s ? { ...a, openingDate: s } : a)),
   };
 }
@@ -148,6 +151,14 @@ export function buildLedger(d: Books): LedgerEntry[] {
     const o = d.owners.find((x) => x.id === s.ownerId);
     out.push({ id: `st:${s.id}`, date: day(s.paidAt), kind: 'owner_payout', amount: -s.net, accountId: accountFor(s.payMethod, s.payAccountId, d.settings),
       method: s.payMethod, ref: s.payRef, by: s.paidBy, label: `Owner payout · ${o?.name ?? 'Owner'}`, detail: `${s.period} · ${s.lines.length} lines` });
+  });
+  // paid to an owner before the monthly payout: money out on its own day (the statement then pays only the rest)
+  (d.ownerPayments ?? []).forEach((p) => {
+    const o = d.owners.find((x) => x.id === p.ownerId);
+    const b = p.bookingId ? d.bookings.find((x) => x.id === p.bookingId) : undefined;
+    out.push({ id: `op:${p.id}`, date: p.paidOn, kind: 'owner_payout', amount: -p.amount, accountId: accountFor(p.method, p.accountId, d.settings),
+      method: p.method, ref: p.ref, by: p.by, bookingId: p.bookingId, label: `Owner paid early · ${o?.name ?? 'Owner'}`,
+      detail: [b ? `for ${bookingNo(b)} · ${b.customerName}` : 'part of the monthly payout', p.note].filter(Boolean).join(' · ') });
   });
   d.companyExpenses.filter((e) => e.status === 'paid').forEach((e) => out.push({ id: `ce:${e.id}`, date: e.paidOn ?? e.date, kind: 'company_expense',
     amount: -e.amount, accountId: e.accountId, by: e.paidBy, label: `${e.category}`, detail: e.description }));
@@ -277,7 +288,9 @@ export function heldDetail(d: Books) {
     const payout = lines.reduce((s, c) => s + c.ownerPayout, 0);
     const bill = bookingBill(b), received = Math.min(bill, bookingPaid(b));
     const owner = d.owners.find((o) => o.id === lines[0]?.ownerId)?.name ?? 'Owner';
-    return { b, car: carOf(d, b.vehicleId), owner, payout, bill, received, share: bill > 0 ? Math.round((received * payout) / bill) : 0 };
+    // already paid to the owner for this trip (paid early): not held for them any more
+    const paidEarly = (d.ownerPayments ?? []).filter((p) => p.bookingId === b.id && !p.settlementId).reduce((s, p) => s + p.amount, 0);
+    return { b, car: carOf(d, b.vehicleId), owner, payout, bill, received, share: Math.max(0, (bill > 0 ? Math.round((received * payout) / bill) : 0) - paidEarly) };
   }).filter((r) => r.share > 0).sort((a, b) => b.share - a.share);
   return { owners, deposits, unpaid, unsettled, running, overpaid };
 }

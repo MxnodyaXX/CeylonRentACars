@@ -737,9 +737,29 @@ export interface Commission {
 }
 
 /** One line of a monthly owner settlement — kept with the settlement exactly as it was approved */
+/** Money paid to an owner before their monthly payout — part of it early, or one rental paid on its own
+ *  (security/39_owner_payments.sql). It comes off the next statement it fits in, and is settled with it. */
+export interface OwnerPayment {
+  id: string;
+  ownerId: string;
+  amount: number;          // > 0
+  paidOn: string;          // YYYY-MM-DD
+  method: string;
+  ref?: string;
+  accountId?: string;
+  /** paid for this rental (its share) — taken off the statement that has that rental */
+  bookingId?: string;
+  note?: string;
+  by?: string;
+  createdAt?: string;
+  /** the monthly statement it was taken off (locked once set) */
+  settlementId?: string;
+}
+
 export interface SettlementLine {
-  kind: 'rental' | 'deduction' | 'expense' | 'referral' | 'fixed';
-  id: string;              // commission id (rental / deduction), expense id, booking id (referral fee), or fixed:<vehicle>:<YYYY-MM | term>
+  /** advance: money already paid to the owner during the month (an OwnerPayment) — taken off */
+  kind: 'rental' | 'deduction' | 'expense' | 'referral' | 'fixed' | 'advance';
+  id: string;              // commission id (rental / deduction), expense id, booking id (referral fee), fixed:<vehicle>:<YYYY-MM | term>, or owner payment id
   bookingId?: string;
   label: string;           // what it is, e.g. "Toyota Aqua CAA-1111 · Nimal Perera"
   detail?: string;         // e.g. "1–5 Oct 2026 · Rs 40,000 rental − Rs 6,000 company"

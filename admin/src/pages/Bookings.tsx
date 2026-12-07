@@ -55,6 +55,8 @@ import {
   startOfQuarter, endOfQuarter, startOfYear, endOfYear,
 } from 'date-fns';
 import { askConfirm } from '../lib/dialog';
+import NewBookingPayments, { newBookingPayments } from '../components/ui/NewBookingPayments';
+import { blankRow, type DraftRow } from '../lib/paymentDraft';
 
 type DatePreset = 'all' | 'week' | 'month' | 'quarter' | 'year' | 'custom';
 const DATE_PRESETS: { key: DatePreset; label: string }[] = [
@@ -228,6 +230,8 @@ export default function Bookings() {
   const [form,         setForm]         = useState(emptyForm());
   const [availability, setAvailability] = useState<boolean | null>(null);
   const [error,        setError]        = useState('');
+  /** New booking → Money taken: the advance / payments / deposit already received */
+  const [payRows,      setPayRows]      = useState<DraftRow[]>([]);
   const [startWarn,       setStartWarn]       = useState('');
   const [endWarn,         setEndWarn]         = useState('');
   const [customerMode,    setCustomerMode]    = useState<'new' | 'existing'>('new');
@@ -278,7 +282,8 @@ export default function Bookings() {
     if (inq.totalAmount)    f.totalAmount    = inq.totalAmount;
     if (f.startDate && f.endDate && f.startDate <= f.endDate) f.totalDays = rentalDays(f.startDate, f.endDate, f.startTime, f.endTime, f.waiveExtraDay);
     setPrice(inq.totalAmount ? { mode: 'total', customRate: 0, customTotal: inq.totalAmount } : STANDARD_PRICE);
-    if (inq.paidAmount)     f.paidAmount     = inq.paidAmount;
+    // money the inquiry says was paid: an advance line, to check the date / method / reference before saving
+    setPayRows(inq.paidAmount ? [{ ...blankRow(), kind: 'Advance', amount: inq.paidAmount }] : []);
     if (inq.depositAmount)  { f.depositAmount = inq.depositAmount; f.depositType = inq.depositType ?? 'cash'; }
     if (inq.totalKm)        f.quotation = { ...f.quotation, totalKm: inq.totalKm };
     // the inquiry's source: a channel (Website, WhatsApp…) or the person who referred them
@@ -475,6 +480,7 @@ export default function Bookings() {
     setPrice(STANDARD_PRICE);
     if (startDate) { f.startDate = startDate; f.endDate = startDate; }
     setForm(f);
+    setPayRows([]);
     setModal('add');
     setAvailability(null);
     setError('');
@@ -525,7 +531,21 @@ export default function Bookings() {
       setError('New bookings now go through the booking e-Agreement: open the inquiry and use its e-Agreement panel (or ask for a gate exemption on the e-Agreements page).');
       return;
     }
-    const { depositVehicleModel, depositVehicleColor, depositVehicleNumber, ...bookingData } = form;
+    // the money already taken: each line into the payment log, and the booking's totals from them
+    const taken = newBookingPayments(payRows, useAuthStore.getState().currentUser?.name ?? 'Staff');
+    if (taken.error) { setError(taken.error); return; }
+    if (taken.depositIn > 0 && form.depositType && form.depositType !== 'cash') {
+      setError('The deposit is a vehicle / an item — remove the cash security deposit line, or set the deposit to Cash.');
+      return;
+    }
+    const { depositVehicleModel, depositVehicleColor, depositVehicleNumber, ...formData } = form;
+    const bookingData = {
+      ...formData,
+      payments: taken.payments, paidAmount: taken.paidAmount, advanceAmount: taken.advanceAmount,
+      ...(taken.paymentMethod ? { paymentMethod: taken.paymentMethod } : {}),
+      // a cash deposit counts as held only when a line says it was received; otherwise it's taken at the handover
+      ...(taken.depositIn > 0 ? { depositType: 'cash' as const, depositAmount: taken.depositIn } : form.depositType === 'cash' ? { depositAmount: 0 } : {}),
+    };
     // Record an agreed price next to the standard one, so the difference is explained later
     const standardTotal = form.totalDays * standardRate;
     const priceNote = form.rentalType === 'Daily' && price.mode !== 'standard' && dailyTotal !== standardTotal
@@ -556,6 +576,7 @@ export default function Bookings() {
     allocation.current = undefined;
     setModal(null);
     setForm(emptyForm());
+    setPayRows([]);
     setAvailability(null);
   };
 
@@ -1568,11 +1589,7 @@ export default function Bookings() {
               <p className="label">Drop Location</p>
               <LocationInput value={form.dropLocation} onChange={(v) => set('dropLocation', v)} placeholder="Drop location…" />
             </div>
-            <div>
-              <p className="label">Paid Amount (Rs)</p>
-              <input className="input" type="number" value={form.paidAmount} onChange={(e) => set('paidAmount', +e.target.value)} />
-            </div>
-            <div>
+            <div className="sm:col-span-2">
               <p className="label">Assign Driver</p>
               <Select
                 value={form.driverId}
@@ -1609,9 +1626,14 @@ export default function Bookings() {
                       if (v !== 'other')   set('depositAssetDescription', '');
                     }}
                   />
-                {form.depositType === 'cash' && (
-                  <input className="input flex-1" type="number" min="0" value={form.depositAmount || ''} onChange={(e) => set('depositAmount', +e.target.value)} placeholder="Amount (Rs)" />
-                )}
+                {form.depositType === 'cash' && (payRows.some((r) => r.kind === 'Deposit received')
+                  ? <span className="text-xs text-amber-800">Rs {payRows.filter((r) => r.kind === 'Deposit received').reduce((s, r) => s + (r.amount || 0), 0).toLocaleString('en-US')} — from the deposit line under Money taken</span>
+                  : <>
+                      <span className="text-xs text-navy-500">Already received?</span>
+                      <button type="button" onClick={() => setPayRows((x) => [...x, { ...blankRow(), kind: 'Deposit received', amount: form.depositAmount || 0 }])}
+                              className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100">+ Add it under Money taken</button>
+                      <span className="text-[11px] text-navy-400">Otherwise it is taken at the handover.</span>
+                    </>)}
                 {form.depositType === 'vehicle' && (
                   <>
                     <input className="input flex-1" type="text" value={form.depositVehicleModel}  onChange={(e) => set('depositVehicleModel', e.target.value)}  placeholder="Model (e.g. Honda CB150R)" />
@@ -1623,6 +1645,12 @@ export default function Bookings() {
                   <input className="input flex-1" type="text" value={form.depositAssetDescription} onChange={(e) => set('depositAssetDescription', e.target.value)} placeholder="Describe the item held as deposit" />
                 )}
               </div>
+            </div>
+
+            {/* Money already taken: advance, payment, deposit — each into the payment log */}
+            <div className="sm:col-span-2">
+              <NewBookingPayments rows={payRows} onChange={setPayRows} bill={form.totalAmount}
+                                  depositOther={form.depositType === 'vehicle' || form.depositType === 'other'} />
             </div>
 
             <div className="sm:col-span-2">

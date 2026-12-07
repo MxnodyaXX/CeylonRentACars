@@ -43,12 +43,14 @@ export function settlementHtml(s: OwnerSettlement, owner?: Owner, hideAmounts = 
   ${section('Referral fees you earned', ['referral'])}
   ${section('Amounts you owe back', ['deduction'])}
   ${section('Expenses the company paid on your vehicles', ['expense'])}
+  ${section('Already paid to you during the month', ['advance'])}
   <table class="totals">
     <tr><td>${s.lines.some((l) => l.kind === 'fixed') ? (s.lines.some((l) => l.kind === 'rental') ? 'Fixed amounts + your share of rentals' : 'Fixed amounts') : 'Your share of rentals'}</td><td class="num">${rs(s.rentals)}</td></tr>
     ${s.referralFees ? `<tr><td>Referral fees</td><td class="num">${rs(s.referralFees)}</td></tr>` : ''}
     ${s.deductions ? `<tr><td>Owed back</td><td class="num minus">${money(s.deductions)}</td></tr>` : ''}
     ${s.expenses ? `<tr><td>Expenses on your vehicles</td><td class="num minus">− ${rs(s.expenses)}</td></tr>` : ''}
-    <tr class="big"><td>${s.net >= 0 ? 'Paid to you' : 'You owe the company'}</td><td class="num">${rs(Math.abs(s.net))}</td></tr>
+    ${s.lines.some((l) => l.kind === 'advance') ? `<tr><td>Already paid to you</td><td class="num minus">− ${rs(-s.lines.filter((l) => l.kind === 'advance').reduce((t, l) => t + l.amount, 0))}</td></tr>` : ''}
+    <tr class="big"><td>${s.net >= 0 ? (s.lines.some((l) => l.kind === 'advance') ? 'Balance paid to you' : 'Paid to you') : 'You owe the company'}</td><td class="num">${rs(Math.abs(s.net))}</td></tr>
   </table>
   <div class="box">
     <div>Prepared by ${esc(s.preparedBy ?? '—')} on ${day(s.preparedAt)} · Approved by ${esc(s.approvedBy ?? '—')} on ${day(s.approvedAt)}</div>

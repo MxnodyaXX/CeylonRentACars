@@ -94,8 +94,8 @@ export default function CompanyAccounts() {
 
   const books: Books = useMemo(() => fromBooksStart(companyBooks({
     bookings: st.bookings, commissions: st.commissions, expenses: st.expenses, vehicles: st.vehicles, owners: st.owners,
-    settlements: settle.list, accounts: fin.accounts, companyExpenses: fin.expenses, transfers: fin.transfers, settings: fin.settings, from: settle.from,
-  })), [st.bookings, st.commissions, st.expenses, st.vehicles, st.owners, settle.list, settle.from, fin.accounts, fin.expenses, fin.transfers, fin.settings]);
+    settlements: settle.list, accounts: fin.accounts, companyExpenses: fin.expenses, transfers: fin.transfers, settings: fin.settings, from: settle.from, ownerPayments: settle.paidAhead,
+  })), [st.bookings, st.commissions, st.expenses, st.vehicles, st.owners, settle.list, settle.from, settle.paidAhead, fin.accounts, fin.expenses, fin.transfers, fin.settings]);
   const ledger = useMemo(() => buildLedger(books), [books]);
   const { start, end } = rangeOf(pk, custom);
   const prev = previousOf(start, end);

@@ -6,7 +6,7 @@ import { nameKey, referrerOf } from './channels';
 import { fixedDues, fixedTermsOn } from './ownerTerms';
 import { useStore } from '../store/useStore';
 import { useAuthStore } from '../store/useAuthStore';
-import type { Booking, Commission, Expense, Owner, OwnerSettlement, SettlementLine, Vehicle } from '../types';
+import type { Booking, Commission, Expense, Owner, OwnerPayment, OwnerSettlement, SettlementLine, Vehicle } from '../types';
 
 /*
  * Monthly owner settlements. Every booking is paid to the company; once a month the company pays
@@ -92,8 +92,49 @@ export function linesFor(ownerId: string, period: string, d: MonthData, from = D
       label: `${e.category} · ${carName(v)}`, detail: `${e.description || 'Paid by the company'}${e.receipt ? ' · receipt on file' : ''}` });
   });
 
-  const order = { fixed: 0, rental: 0, referral: 1, deduction: 2, expense: 3 };
+  lines.push(...paidAheadLines(ownerId, period, lines));
+
+  const order = { fixed: 0, rental: 0, referral: 1, deduction: 2, expense: 3, advance: 4 };
   return lines.sort((a, b) => order[a.kind] - order[b.kind] || a.date.localeCompare(b.date));
+}
+
+/**
+ * Money already paid to the owner during the month (part of the payout early, or one rental paid on its own), taken off
+ * the statement. A payment for a rental comes off the statement that has that rental; any other comes off the first
+ * statement it fits in without going below zero — a payment bigger than what's due waits for the next month.
+ * One already on another month's statement isn't counted again.
+ */
+export function paidAheadLines(ownerId: string, period: string, due: SettlementLine[], all = useSettlements.getState()): SettlementLine[] {
+  const end = periodEnd(period), start = `${period}-01`;
+  const elsewhere = new Set(all.list.filter((s) => s.ownerId === ownerId && s.period !== period && s.status !== 'returned')
+    .flatMap((s) => s.lines.filter((l) => l.kind === 'advance').map((l) => l.id)));
+  const rentalsHere = new Set(due.filter((l) => l.kind === 'rental' && l.bookingId).map((l) => l.bookingId!));
+  const open = all.paidAhead.filter((p) => p.ownerId === ownerId && !p.settlementId && p.paidOn <= end && !elsewhere.has(p.id))
+    // the ones for a rental on this statement first, then the oldest
+    .sort((a, b) => Number(!!b.bookingId && rentalsHere.has(b.bookingId)) - Number(!!a.bookingId && rentalsHere.has(a.bookingId)) || a.paidOn.localeCompare(b.paidOn));
+  let left = totalsOf(due).net;
+  const out: SettlementLine[] = [];
+  for (const p of open) {
+    const forRental = !!p.bookingId && rentalsHere.has(p.bookingId);
+    // paid for a rental that isn't on this statement (not completed yet): it comes off when that rental does
+    if (p.bookingId && !forRental && useStore.getState().commissions.some((c) => c.bookingId === p.bookingId && c.ownerId === ownerId && !c.settlementId && c.status !== 'Paid')) continue;
+    if (!forRental && p.amount > left) continue;
+    left -= p.amount;
+    const b = p.bookingId ? useStore.getState().bookings.find((x) => x.id === p.bookingId) : undefined;
+    out.push({
+      kind: 'advance', id: p.id, bookingId: p.bookingId, date: p.paidOn, amount: -p.amount, carriedOver: p.paidOn < start,
+      label: b ? `Paid for this rental · ${b.customerName}` : 'Paid during the month',
+      detail: [b ? bookingNo(b) : '', p.method, p.ref ? `ref ${p.ref}` : '', p.note, p.by ? `recorded by ${p.by}` : ''].filter(Boolean).join(' · '),
+    });
+  }
+  return out;
+}
+
+/** Payments made to the owner that are not on any statement yet, and why (shown on the owner's card) */
+export function paidAheadWaiting(ownerId: string, shown: SettlementLine[], all = useSettlements.getState()) {
+  const on = new Set(all.list.flatMap((s) => (s.status === 'returned' ? [] : s.lines.filter((l) => l.kind === 'advance').map((l) => l.id))));
+  shown.forEach((l) => { if (l.kind === 'advance') on.add(l.id); });
+  return all.paidAhead.filter((p) => p.ownerId === ownerId && !p.settlementId && !on.has(p.id));
 }
 
 /** Rentals of a month that are NOT in the owner payouts, and why — so nothing goes missing silently */
@@ -143,7 +184,9 @@ export function statementDrift(prepared: SettlementLine[], live: SettlementLine[
 export function totalsOf(lines: SettlementLine[]) {
   const sum = (k: SettlementLine['kind']) => lines.filter((l) => l.kind === k).reduce((s, l) => s + l.amount, 0);
   const rentals = sum('rental') + sum('fixed'), deductions = sum('deduction'), expenses = -sum('expense'), referralFees = sum('referral');
-  return { rentals, fixed: sum('fixed'), deductions, expenses, referralFees, net: rentals + deductions - expenses + referralFees };
+  /** already paid to the owner during the month (taken off) */
+  const paidAhead = -sum('advance');
+  return { rentals, fixed: sum('fixed'), deductions, expenses, referralFees, paidAhead, net: rentals + deductions - expenses + referralFees - paidAhead };
 }
 
 /* ---------- reading and saving ---------- */
@@ -186,7 +229,23 @@ interface SettlementState {
   /** The owner: received */
   confirm: (id: string, note?: string) => Promise<void>;
   setPayoutDay: (day: number) => Promise<void>;
+  /** money paid to owners before their monthly payout (owner_payments) */
+  paidAhead: OwnerPayment[];
+  /** Finance / admin: record a payment made to an owner before the payout */
+  recordOwnerPayment: (p: Omit<OwnerPayment, 'id' | 'by' | 'createdAt' | 'settlementId'>) => Promise<void>;
+  /** remove one entered by mistake (not once it is on a paid statement) */
+  deleteOwnerPayment: (id: string) => Promise<void>;
 }
+
+const opFromDb = (r: Record<string, unknown>): OwnerPayment => ({
+  id: r.id as string, ownerId: r.owner_id as string, amount: Number(r.amount ?? 0), paidOn: String(r.paid_on ?? '').slice(0, 10),
+  method: (r.method as string) ?? '', ref: (r.ref as string) ?? undefined, accountId: (r.account_id as string) ?? undefined,
+  bookingId: (r.booking_id as string) ?? undefined, note: (r.note as string) ?? undefined, by: (r.created_by as string) ?? undefined,
+  createdAt: (r.created_at as string) ?? undefined, settlementId: (r.settlement_id as string) ?? undefined,
+});
+const OP_KEY = 'crac-demo-owner-payments';
+const opRead = (): OwnerPayment[] => { try { return JSON.parse(localStorage.getItem(OP_KEY) ?? '[]'); } catch { return []; } };
+const opWrite = (l: OwnerPayment[]) => { try { localStorage.setItem(OP_KEY, JSON.stringify(l)); } catch { /* private mode */ } };
 
 export const useSettlements = create<SettlementState>()((set, get) => ({
   list: [],
@@ -194,12 +253,39 @@ export const useSettlements = create<SettlementState>()((set, get) => ({
   payoutDay: 5,
   from: DEFAULT_FROM,
 
+  paidAhead: [],
+
+  recordOwnerPayment: async (p) => {
+    if (!(p.amount > 0)) throw new Error('Enter the amount paid.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(p.paidOn)) throw new Error('Enter the date it was paid.');
+    if (!p.method.trim()) throw new Error('Choose how it was paid.');
+    if (p.method !== 'Cash' && !p.ref?.trim()) throw new Error('Enter the bank transfer / receipt reference.');
+    const row: OwnerPayment = { ...p, id: 'op' + Math.random().toString(36).slice(2, 10), amount: Math.round(p.amount), ref: p.ref?.trim() || undefined, note: p.note?.trim() || undefined, by: me(), createdAt: new Date().toISOString() };
+    if (!supabaseEnabled) { opWrite([row, ...opRead()]); return get().refresh(); }
+    check(await supabase.from('owner_payments').insert({
+      id: row.id, owner_id: row.ownerId, amount: row.amount, paid_on: row.paidOn, method: row.method, ref: row.ref ?? null,
+      account_id: row.accountId ?? null, booking_id: row.bookingId ?? null, note: row.note ?? null,
+    }));
+    return get().refresh();
+  },
+
+  deleteOwnerPayment: async (id) => {
+    if (get().list.some((s) => ['approved', 'paid', 'confirmed'].includes(s.status) && s.lines.some((l) => l.kind === 'advance' && l.id === id)))
+      throw new Error('It is on an approved statement — take the statement back first.');
+    if (!supabaseEnabled) { opWrite(opRead().filter((x) => x.id !== id)); return get().refresh(); }
+    check(await supabase.from('owner_payments').delete().eq('id', id));
+    return get().refresh();
+  },
+
   refresh: async () => {
-    if (!supabaseEnabled) { set({ list: demoRead(), loaded: true }); return; }
-    const [r, s] = await Promise.all([
+    if (!supabaseEnabled) { set({ list: demoRead(), paidAhead: opRead(), loaded: true }); return; }
+    const [r, s, op] = await Promise.all([
       supabase.from('owner_settlements').select('*').order('period', { ascending: false }),
       supabase.from('app_settings').select('value').eq('key', 'owner_payouts').maybeSingle(),
+      // before 39_owner_payments.sql is run the table doesn't exist — none
+      supabase.from('owner_payments').select('*').order('paid_on', { ascending: false }),
     ]);
+    set({ paidAhead: op.error ? [] : (op.data ?? []).map(opFromDb) });
     // before 17_owner_settlements.sql is run the table doesn't exist — show nothing rather than fail
     const v = (s.data?.value ?? {}) as { day?: number; from?: string };
     set({ list: r.error ? [] : (r.data ?? []).map(fromDb), loaded: true, payoutDay: Number(v.day ?? 5) || 5,
@@ -241,7 +327,8 @@ export const useSettlements = create<SettlementState>()((set, get) => ({
       // what the database function does: lines Paid and linked, expenses and referral fees settled
       const st = useStore.getState();
       const ids = (k: SettlementLine['kind'][]) => new Set(s?.lines.filter((l) => k.includes(l.kind)).map((l) => l.id));
-      const comm = ids(['rental', 'deduction']), exp = ids(['expense']), ref = ids(['referral']);
+      const comm = ids(['rental', 'deduction']), exp = ids(['expense']), ref = ids(['referral']), adv = ids(['advance']);
+      opWrite(opRead().map((x) => (adv.has(x.id) ? { ...x, settlementId: id } : x)));
       useStore.setState({
         commissions: st.commissions.map((c) => (comm.has(c.id) ? { ...c, status: 'Paid' as const, settlementId: id } : c)),
         expenses: st.expenses.map((e) => (exp.has(e.id) ? { ...e, settlementId: id } : e)),

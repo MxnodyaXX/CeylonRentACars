@@ -12,6 +12,7 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { serviceClient } from "../_shared/staff.ts";
 import { sendTextLk } from "../_shared/textlk.ts";
+import { smsText } from "../_shared/smsText.ts";
 
 const db = serviceClient();
 
@@ -70,7 +71,8 @@ serve(async (req) => {
     return fail(429, "Too many codes for this number today — please try again tomorrow or message us on WhatsApp.");
   }
 
-  const r = await sendTextLk(phone, `${otp} is your Ceylon Rent A Cars sign-in code. It expires in 10 minutes. Never share it with anyone.`);
+  // the wording: Settings → SMS templates → "Customer portal sign-in code"
+  const r = await sendTextLk(phone, await smsText(db, "portalOtp", "{code} is your Ceylon Rent A Cars sign-in code. It expires in 10 minutes. Never share it with anyone.", { code: otp }, ["code"]));
   await log(r.ok ? "sent" : "failed", r.uid, r.cost, r.error);
   if (!r.ok) return fail(502, "We couldn't send the code — please try again in a few minutes.");
   return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });

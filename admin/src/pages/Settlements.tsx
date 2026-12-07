@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, CalendarClock, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FileText, Loader2, Send, Undo2, Wallet } from 'lucide-react';
 import ApplyCommission from '../components/ui/ApplyCommission';
+import OwnerPaymentForm, { type OwnerPayDraft } from '../components/ui/OwnerPaymentForm';
 import BookingDetailsModal from '../components/ui/BookingDetailsModal';
 import CompanyShareSettings from '../components/ui/CompanyShareSettings';
 import Header from '../components/layout/Header';
@@ -14,7 +15,7 @@ import { sendSms, smsTemplates } from '../lib/sms';
 import { printSettlement } from '../lib/printSettlement';
 import { useCompanyFinance } from '../lib/companyFinance';
 import {
-  STATUS_INFO, dueMonth, leftOutOf, linesFor, payoutDate, periodEnd, periodLabel, shiftPeriod, totalsOf, useSettlements,
+  STATUS_INFO, dueMonth, leftOutOf, linesFor, paidAheadWaiting, payoutDate, periodEnd, periodLabel, shiftPeriod, totalsOf, useSettlements,
 } from '../lib/settlements';
 import { beforeBooks, useBooksFrom } from '../lib/companyFinance';
 import type { Owner, OwnerSettlement, SettlementLine } from '../types';
@@ -32,11 +33,15 @@ const KIND = {
   referral:  { label: 'Referral fees earned',            cls: 'text-navy-800' },
   deduction: { label: 'Owed back',                       cls: 'text-red-600' },
   expense:   { label: 'Expenses the company paid',       cls: 'text-red-600' },
+  advance:   { label: 'Already paid during the month',   cls: 'text-red-600' },
 } as const;
 const fmtDay = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 const money = (n: number) => (n < 0 ? `− ${rs(-n)}` : rs(n));
 
-function Lines({ lines, onClear, onOpen }: { lines: SettlementLine[]; onClear?: (l: SettlementLine) => void; onOpen?: (bookingId: string) => void }) {
+function Lines({ lines, onClear, onOpen, onPayRental, onRemoveAdvance }: { lines: SettlementLine[]; onClear?: (l: SettlementLine) => void; onOpen?: (bookingId: string) => void;
+  /** record that this rental's share was paid on its own */ onPayRental?: (l: SettlementLine) => void;
+  /** remove a payment to the owner entered by mistake */ onRemoveAdvance?: (l: SettlementLine) => void }) {
+  const paidFor = new Set(lines.filter((l) => l.kind === 'advance' && l.bookingId).map((l) => l.bookingId!));
   if (!lines.length) return <p className="text-sm text-navy-400">Nothing for this month.</p>;
   return (
     <div className="space-y-3">
@@ -59,6 +64,10 @@ function Lines({ lines, onClear, onOpen }: { lines: SettlementLine[]; onClear?: 
                     {l.detail && <span className="block text-xs text-navy-400">{l.detail}</span>}
                   </span>
                   <span className="text-right"><span className={`block font-semibold whitespace-nowrap ${l.amount < 0 ? 'text-red-600' : KIND[k].cls}`}>{money(l.amount)}</span>
+                    {onPayRental && l.kind === 'rental' && l.bookingId && l.amount > 0 && (paidFor.has(l.bookingId)
+                      ? <span className="mt-1 block text-[11px] font-semibold text-emerald-700">Paid on its own ✓</span>
+                      : <button type="button" onClick={(e) => { e.stopPropagation(); onPayRental(l); }} title="The owner was paid for this rental on its own — record it, so it isn't paid again" className="mt-1 block ml-auto text-[11px] font-semibold text-sky-700 hover:text-sky-900 underline">Paid for this rental</button>)}
+                    {onRemoveAdvance && l.kind === 'advance' && <button type="button" onClick={(e) => { e.stopPropagation(); onRemoveAdvance(l); }} title="Entered by mistake — remove it" className="mt-1 block ml-auto text-[11px] font-semibold text-navy-500 hover:text-red-700 underline">Remove</button>}
                     {onClear && l.kind === 'deduction' && <button type="button" onClick={(e) => { e.stopPropagation(); onClear(l); }} title="The owner already bore this — don't take it from their payout" className="mt-1 text-[11px] font-semibold text-navy-500 hover:text-red-700 underline">Not owed</button>}</span>
                 </div>
               ))}
@@ -78,7 +87,8 @@ function Totals({ t }: { t: ReturnType<typeof totalsOf> }) {
       {t.referralFees !== 0 && <p className="flex justify-between"><span className="text-navy-500">Referral fees</span><span>{rs(t.referralFees)}</span></p>}
       {t.deductions !== 0 && <p className="flex justify-between"><span className="text-navy-500">Owed back</span><span className="text-red-600">{money(t.deductions)}</span></p>}
       {t.expenses !== 0 && <p className="flex justify-between"><span className="text-navy-500">Expenses on their cars</span><span className="text-red-600">− {rs(t.expenses)}</span></p>}
-      <p className="flex justify-between font-bold text-navy-900 border-t border-navy-200 pt-1.5 mt-1"><span>{t.net >= 0 ? 'Net to pay' : 'Owner owes the company'}</span><span>{rs(Math.abs(t.net))}</span></p>
+      {t.paidAhead !== 0 && <p className="flex justify-between"><span className="text-navy-500">Already paid during the month</span><span className="text-red-600">− {rs(t.paidAhead)}</span></p>}
+      <p className="flex justify-between font-bold text-navy-900 border-t border-navy-200 pt-1.5 mt-1"><span>{t.net >= 0 ? (t.paidAhead ? 'Balance to pay' : 'Net to pay') : 'Owner owes the company'}</span><span>{rs(Math.abs(t.net))}</span></p>
     </div>
   );
 }
@@ -138,7 +148,9 @@ function PayForm({ s, owner, onDone }: { s: OwnerSettlement; owner?: Owner; onDo
 export default function Settlements() {
   const { bookings: allBookings, commissions, expenses, vehicles, owners, reopenPayout, updateSwapPayout } = useStore();
   const { isAdmin, currentUser, can } = useAuthStore();
-  const { list: allList, loaded, payoutDay, from: payoutsFrom, refresh, prepare, withdraw, review, setPayoutDay } = useSettlements();
+  const { list: allList, loaded, payoutDay, from: payoutsFrom, refresh, prepare, withdraw, review, setPayoutDay, paidAhead, deleteOwnerPayment } = useSettlements();
+  /** the form for a payment made to an owner before the payout (part of it, or one rental on its own) */
+  const [payDraft, setPayDraft] = useState<OwnerPayDraft | null>(null);
   // the books start date (Company accounts → Accounts → Settings): nothing before it is shown here either —
   // bookings taken before it, and statements whose lines are all from before it
   const booksFrom = useBooksFrom();
@@ -178,7 +190,7 @@ export default function Settlements() {
       const drift = s && ['pending_approval', 'approved'].includes(s.status) ? statementDrift(s.lines, live) : undefined;
       return { owner: o, s, lines, live, t: totalsOf(lines), newSince, drift: drift?.changed.length ? drift : undefined };
     }).filter((r) => r.s || r.live.length).sort((a, b) => b.t.net - a.t.net);
-  }, [owners, list, period, bookings, commissions, expenses, vehicles, from]);
+  }, [owners, list, period, bookings, commissions, expenses, vehicles, from, paidAhead]);
   const leftOut = useMemo(() => leftOutOf(period, { bookings, commissions, expenses, vehicles, owners }, from),
     [period, bookings, commissions, expenses, vehicles, owners, from]);
   const before = `${period}-31` < from;
@@ -211,10 +223,20 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
     if (e) toast.error('Not removed', e); else toast.success('Removed from the payout', `${money(l.amount)} is no longer taken from ${ownerName}.`);
   };
 
+  const removeAdvance = async (id: string, what: string) => {
+    if (!await askConfirm(`Remove this payment to the owner?
+
+${what}
+
+Only if it was entered by mistake — it comes out of Company accounts too.`, { danger: true })) return;
+    try { await deleteOwnerPayment(id); toast.success('Removed'); } catch (e) { toast.error('Not removed', (e as Error).message); }
+  };
+
   return (
     <div>
       {viewing && <BookingDetailsModal bookingId={viewing} startTab="payments" onClose={() => setViewing(null)}
         onEdit={(b) => navigate(`/bookings/${b.id}`)} onCancel={(b) => navigate(`/bookings/${b.id}`)} />}
+      <OwnerPaymentForm draft={payDraft} owners={owners} onClose={() => setPayDraft(null)} />
       <Header title="Owner Settlements" subtitle="Each month's payouts to vehicle owners — prepared by Finance, approved by Brian, confirmed by the owner" />
 
       <CompanyShareSettings />
@@ -227,6 +249,10 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
           <span className="px-2 text-sm font-semibold text-navy-800 min-w-[8.5rem] text-center">{periodLabel(period)}</span>
           <button type="button" onClick={() => setPeriod((p) => shiftPeriod(p, 1))} className="w-8 h-8 rounded-lg hover:bg-navy-50 flex items-center justify-center" aria-label="Next month"><ChevronRight size={16} /></button>
         </div>
+        {mayPrepare && owners.length > 0 && (
+          <button type="button" onClick={() => setPayDraft({ owner: owners[0] })} className="btn-secondary !py-1.5 text-sm inline-flex items-center gap-1.5"
+                  title="Money paid to an owner before the monthly payout — it comes off their next statement"><Wallet size={14} /> Record a payment made to an owner</button>
+        )}
         <span className="text-sm text-navy-500 flex items-center gap-1.5"><CalendarClock size={15} /> Payout day: {due.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}</span>
         {admin && (
           <label className="text-xs text-navy-500 flex items-center gap-1.5 ml-auto">Pay owners on day
@@ -344,7 +370,25 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
                       {newSince} more line{newSince === 1 ? '' : 's'} came in after this was prepared. {s?.status === 'pending_approval' ? 'Brian can send it back so Finance prepares it again, or they' : 'They'} go into next month.
                     </p>
                   )}
-                  <Lines lines={lines} onOpen={setViewing} onClear={mayPrepare && (!s || s.status === 'returned') ? (l) => clearOwed(l, owner.name) : undefined} />
+                  <Lines lines={lines} onOpen={setViewing} onClear={mayPrepare && (!s || s.status === 'returned') ? (l) => clearOwed(l, owner.name) : undefined}
+                         onPayRental={mayPrepare && (!s || s.status === 'returned') ? (l) => setPayDraft({ owner, amount: l.amount, bookingId: l.bookingId }) : undefined}
+                         onRemoveAdvance={mayPrepare && (!s || s.status === 'returned') ? (l) => removeAdvance(l.id, `${l.label} · ${money(l.amount)}`) : undefined} />
+                  {(() => {
+                    // paid to the owner but not on this statement: for a rental not completed yet, or more than is due now
+                    const waiting = paidAheadWaiting(owner.id, lines);
+                    if (!waiting.length) return null;
+                    return (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs text-amber-900 space-y-1">
+                        <p className="font-semibold">Paid early — comes off a later statement</p>
+                        {waiting.map((p) => (
+                          <p key={p.id} className="flex items-center justify-between gap-3">
+                            <span>{fmtDay(p.paidOn)} · {rs(p.amount)} · {p.method}{p.ref ? ` · ref ${p.ref}` : ''}{p.bookingId ? ' · for a rental not completed yet' : ' · more than is due this month'}</span>
+                            {mayPrepare && <button type="button" className="underline text-navy-500 hover:text-red-700" onClick={() => removeAdvance(p.id, `${fmtDay(p.paidOn)} · ${rs(p.amount)}`)}>Remove</button>}
+                          </p>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {mayPrepare && s?.status === 'pending_approval' && lines.some((l) => l.kind === 'deduction') && <p className="text-xs text-navy-400">To remove an owed-back line, take this payout back first.</p>}
                   <Totals t={t} />
 
@@ -364,6 +408,10 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
                     {s && ['paid', 'confirmed', 'approved', 'pending_approval'].includes(s.status) && (
                       <button type="button" onClick={() => { if (!printSettlement(s, owner)) toast.error('Statement not opened', 'Allow pop-ups for this site.'); }}
                               className="btn-secondary !py-1.5 text-sm inline-flex items-center gap-1.5"><FileText size={14} /> Statement</button>
+                    )}
+                    {mayPrepare && (!s || s.status === 'returned') && (
+                      <button type="button" onClick={() => setPayDraft({ owner })} title="Part of this payout paid early — it comes off this statement"
+                              className="btn-secondary !py-1.5 text-sm inline-flex items-center gap-1.5"><Wallet size={14} /> Record a payment made</button>
                     )}
                     {mayPrepare && (!s || s.status === 'returned') && live.length > 0 && (
                       <button type="button" disabled={busy === key} onClick={() => run(key, () => prepare(owner.id, period, live), 'Sent to Brian for approval')}
@@ -394,6 +442,33 @@ Use this when the owner already bore it. The line stays on record at Rs 0.`)) re
           );
         })}
       </div>
+
+      {/* owners paid early who have nothing due this month: the payment waits for their next statement */}
+      {(() => {
+        const shown = new Set(rows.map((r) => r.owner.id));
+        const waiting = owners.filter((o) => !shown.has(o.id)).flatMap((o) => paidAheadWaiting(o.id, []).map((p) => ({ o, p })));
+        if (!waiting.length) return null;
+        return (
+          <div className="card mt-6">
+            <p className="section-title">Paid early · not on a statement yet · {waiting.length}</p>
+            <p className="text-xs text-navy-400 mb-3">Money paid to these owners before their payout. It comes off their next statement that has enough due.</p>
+            <div className="divide-y divide-navy-50">
+              {waiting.map(({ o, p }) => {
+                const b = p.bookingId ? bookings.find((x) => x.id === p.bookingId) : undefined;
+                return (
+                  <div key={p.id} className="flex flex-wrap items-center gap-3 py-2.5 text-sm">
+                    <span className="w-24 text-xs text-navy-400">{fmtDay(p.paidOn)}</span>
+                    <span className="flex-1 min-w-[14rem]"><b className="text-navy-800">{o.name}</b>
+                      <span className="block text-xs text-navy-400">{p.method}{p.ref ? ` · ref ${p.ref}` : ''}{b ? ` · for ${b.customerName}'s rental (not completed yet)` : ''}{p.note ? ` · ${p.note}` : ''}{p.by ? ` · recorded by ${p.by}` : ''}</span></span>
+                    <span className="font-semibold text-navy-900">{rs(p.amount)}</span>
+                    {mayPrepare && <button type="button" className="text-xs underline text-navy-500 hover:text-red-700" onClick={() => removeAdvance(p.id, `${o.name} · ${fmtDay(p.paidOn)} · ${rs(p.amount)}`)}>Remove</button>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {leftOut.length > 0 && (
         <div className="card mt-6">
