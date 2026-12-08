@@ -436,6 +436,27 @@ export async function fetchBusyDates(vehicleId) {
   }
 }
 
+/**
+ * The vehicles already booked at some point between two days (YYYY-MM-DD, both included) — the same
+ * check as the booking page's calendar. Resolves to a Set of vehicle ids, or null when it couldn't be checked.
+ */
+export async function fetchBookedBetween(from, to, signal) {
+  if (!fleetEnabled || !from || !to) return null;
+  try {
+    const res = await fetch(
+      `${URL}/rest/v1/vehicle_busy_dates?select=vehicle_id,start_date,end_date&end_date=gte.${encodeURIComponent(from)}`,
+      { headers: { apikey: KEY, Authorization: `Bearer ${KEY}` }, signal },
+    );
+    if (!res.ok) return null;
+    const rows = await res.json();
+    return new Set(rows
+      .filter(b => String(b.start_date).slice(0, 10) <= to && String(b.end_date).slice(0, 10) >= from)
+      .map(b => String(b.vehicle_id)));
+  } catch {
+    return null;
+  }
+}
+
 /** Send a booking request (becomes a Pending inquiry in the admin). Returns the reference number. */
 export async function submitBookingRequest(d) {
   if (!fleetEnabled) throw new Error('Online booking is not available right now — please call us.');

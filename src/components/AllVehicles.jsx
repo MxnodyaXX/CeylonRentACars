@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { Price } from '../context/AppContext';
-import { useCatalog } from '../lib/fleet';
+import { fetchBookedBetween, useCatalog } from '../lib/fleet';
 import { openVehicle } from './VehicleModal';
 import { track } from '../lib/analytics';
 import { CONTACT } from '../data/site';
@@ -16,6 +16,10 @@ const SORTS = [
   { id: 'trips', label: 'Most trips' },
 ];
 const PRICE_STEP = 500;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const niceDay = d => new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+const nextDay = d => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); };
+const todayISO = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 
 const toggle = (set, value) => {
   const next = new Set(set);
@@ -44,7 +48,7 @@ function PriceRange({ min, max, value, onChange }) {
 }
 
 /** One vehicle row. bookQuery adds extra booking-page params (e.g. the customer's dates). */
-export function VehicleRow({ v, bookQuery = '', action }) {
+export function VehicleRow({ v, bookQuery = '', action, freeFor }) {
   const isCutout = v.img && v.img === v.cutoutImg && !v.photos.length && !v.heroImg;
   return (
     <article className="vrow" data-reveal>
@@ -71,8 +75,10 @@ export function VehicleRow({ v, bookQuery = '', action }) {
           {v.reviewCount > 0 && v.rating != null && (
             <span className="rating-tag"><Icon name="star" size="sm" />{v.rating.toFixed(1)} ({v.reviewCount})</span>
           )}
-          {v.available === true && <span className="avail"><i />Available now</span>}
-          {v.available === false && <span className="avail avail--busy"><i />Currently booked</span>}
+          {freeFor ? <span className="avail"><i />Free {freeFor}</span> : <>
+            {v.available === true && <span className="avail"><i />Available now</span>}
+            {v.available === false && <span className="avail avail--busy"><i />Currently booked</span>}
+          </>}
         </div>
       </div>
 
@@ -112,6 +118,31 @@ export default function AllVehicles({ search = '' }) {
   const [query, setQuery] = useState(() => new URLSearchParams(search).get('q') || '');
   const [sheetOpen, setSheetOpen] = useState(false);
 
+  // Dates from the home page search ("/vehicles?from=2026-12-09&to=2026-12-13"): only the vehicles free on them
+  const [dates, setDates] = useState(() => readDates(search));
+  useEffect(() => { setDates(readDates(search)); }, [search]);
+  const [booked, setBooked] = useState(null);       // Set of vehicle ids booked on those dates (null = not known)
+  const [checking, setChecking] = useState(false);
+  const [showBooked, setShowBooked] = useState(false);
+  useEffect(() => {
+    setBooked(null); setShowBooked(false);
+    if (!dates) return undefined;
+    const ac = new AbortController();
+    setChecking(true);
+    fetchBookedBetween(dates.from, dates.to, ac.signal).then(ids => { if (!ac.signal.aborted) { setBooked(ids); setChecking(false); } });
+    return () => ac.abort();
+  }, [dates?.from, dates?.to]); // eslint-disable-line react-hooks/exhaustive-deps
+  const changeDates = next => {
+    setDates(next);
+    // keep the link in step, so a refresh / shared link shows the same
+    const q = new URLSearchParams(window.location.search);
+    if (next) { q.set('from', next.from); q.set('to', next.to); } else { q.delete('from'); q.delete('to'); q.delete('mode'); }
+    history.replaceState(null, '', `${window.location.pathname}${q.toString() ? `?${q}` : ''}`);
+  };
+  const isBooked = v => !!(dates && booked && booked.has(String(v.id)));
+  const freeFor = dates && booked ? `${niceDay(dates.from)} – ${niceDay(dates.to)}` : '';
+  const bookQuery = dates ? `&from=${dates.from}&to=${dates.to}${dates.mode ? `&mode=${encodeURIComponent(dates.mode)}` : ''}` : '';
+
   // Category links ("/vehicles?type=suv") pre-select a type
   useEffect(() => { if (initialType) setTypeSel(new Set([initialType])); }, [initialType]);
 
@@ -127,7 +158,8 @@ export default function AllVehicles({ search = '' }) {
       v.seats >= minSeats &&
       (trans === 'all' || v.transKind === trans) &&
       v.price >= range[0] && (range[1] >= bounds[1] || v.price <= range[1]) &&
-      (!availableOnly || v.available)
+      (!availableOnly || v.available) &&
+      (showBooked || !isBooked(v))
     );
     const by = {
       'price-asc': (a, b) => a.price - b.price,
@@ -136,8 +168,10 @@ export default function AllVehicles({ search = '' }) {
       // Recommended: available first, then most trips, then cheapest
       recommended: (a, b) => (b.available === true) - (a.available === true) || (b.hires ?? 0) - (a.hires ?? 0) || a.price - b.price,
     }[sort];
-    return [...list].sort(by);
-  }, [vehicles, words, typeSel, fuelSel, minSeats, trans, range, bounds, availableOnly, sort]);
+    // free on the searched dates first
+    return [...list].sort((a, b) => isBooked(a) - isBooked(b) || by(a, b));
+  }, [vehicles, words, typeSel, fuelSel, minSeats, trans, range, bounds, availableOnly, sort, dates, booked, showBooked]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bookedCount = dates && booked ? vehicles.filter(v => booked.has(String(v.id))).length : 0;
 
   const activeCount = typeSel.size + fuelSel.size + (minSeats ? 1 : 0) + (trans !== 'all' ? 1 : 0) + (price ? 1 : 0) + (availableOnly ? 1 : 0);
   const clearAll = () => {
@@ -245,7 +279,7 @@ export default function AllVehicles({ search = '' }) {
         </fieldset>
       )}
 
-      {hasAvailability && (
+      {hasAvailability && !dates && (
         <label className="switch-row">
           <input type="checkbox" checked={availableOnly} onChange={e => setAvailableOnly(e.target.checked)} />
           <span className="switch" aria-hidden="true" />
@@ -281,9 +315,11 @@ export default function AllVehicles({ search = '' }) {
                      aria-label="Search vehicles by name" autoComplete="off" enterKeyHint="search" maxLength={60} />
               {query && <button type="button" className="catalog__search-clear" aria-label="Clear search" onClick={() => setQuery('')}><Icon name="x" size="sm" /></button>}
             </div>
+            <DatesBar dates={dates} onChange={changeDates} checking={checking} unknown={!!dates && !checking && !booked}
+                      bookedCount={bookedCount} showBooked={showBooked} onShowBooked={setShowBooked} />
             <div className="catalog__bar" aria-live="polite">
               <p className="catalog__count">
-                <strong>{status === 'loading' ? '…' : results.length}</strong> {results.length === 1 ? 'vehicle' : 'vehicles'} found
+                <strong>{status === 'loading' || checking ? '…' : results.length}</strong> {results.length === 1 ? 'vehicle' : 'vehicles'} {freeFor && !showBooked ? `free ${freeFor}` : 'found'}
                 <span className="live"><i />Live availability</span>
               </p>
               <div className="catalog__actions">
@@ -300,9 +336,14 @@ export default function AllVehicles({ search = '' }) {
 
             {status === 'loading' && [0, 1, 2].map(i => <div key={i} className="vrow vrow--skeleton" />)}
 
-            {status !== 'loading' && results.map(v => <VehicleRow key={v.id} v={v} />)}
+            {status !== 'loading' && !checking && results.map(v => (
+              isBooked(v)
+                ? <VehicleRow key={v.id} v={v} action={<span className="avail avail--busy"><i />Booked on your dates</span>} />
+                : <VehicleRow key={v.id} v={v} bookQuery={bookQuery} freeFor={freeFor} />
+            ))}
+            {checking && [0, 1, 2].map(i => <div key={`c${i}`} className="vrow vrow--skeleton" />)}
 
-            {status !== 'loading' && !results.length && (
+            {status !== 'loading' && !checking && !results.length && (
               <div className="fleet-empty">
                 <span className="fleet-empty__icon"><Icon name="car" /></span>
                 {status === 'error' ? (
@@ -318,6 +359,15 @@ export default function AllVehicles({ search = '' }) {
                     <div className="fleet-empty__ctas">
                       <button className="btn btn--red" onClick={() => setQuery('')}>Clear search</button>
                       {activeCount > 0 && <button className="btn btn--ghost" onClick={clearAll}>Clear all filters</button>}
+                    </div>
+                  </>
+                ) : vehicles.length && dates && bookedCount && !showBooked ? (
+                  <>
+                    <h3>Everything{activeCount ? ' matching these filters' : ''} is booked {freeFor}</h3>
+                    <p>Try other dates{activeCount ? ' or clear the filters' : ''} — or tell us your trip and we’ll find you a vehicle.</p>
+                    <div className="fleet-empty__ctas">
+                      {activeCount > 0 && <button className="btn btn--red" onClick={clearAll}>Clear all filters</button>}
+                      <a href={`tel:${CONTACT.tel}`} className="btn btn--ghost"><Icon name="phone" size="sm" />{CONTACT.phone}</a>
                     </div>
                   </>
                 ) : vehicles.length ? (
@@ -341,5 +391,37 @@ export default function AllVehicles({ search = '' }) {
         </div>
       </div>
     </main>
+  );
+}
+
+/** "?from=…&to=…&mode=…" — the dates searched on the home page (valid, in order), else null */
+function readDates(search) {
+  const q = new URLSearchParams(search);
+  const from = q.get('from'), to = q.get('to');
+  if (!ISO_DAY.test(from ?? '') || !ISO_DAY.test(to ?? '') || to < from) return null;
+  return { from, to, mode: q.get('mode') || '' };
+}
+
+/** The searched dates above the list: change them, or show the whole fleet again */
+function DatesBar({ dates, onChange, checking, unknown, bookedCount, showBooked, onShowBooked }) {
+  if (!dates) return null;
+  const today = todayISO();
+  const setFrom = from => from && onChange({ ...dates, from, to: dates.to <= from ? nextDay(from) : dates.to });
+  const setTo = to => to && onChange({ ...dates, to });
+  return (
+    <div className="dates-bar">
+      <Icon name="calendar" />
+      <div className="dates-bar__fields">
+        <label><span>Pickup</span><input type="date" value={dates.from} min={today} onChange={e => setFrom(e.target.value)} /></label>
+        <label><span>Return</span><input type="date" value={dates.to} min={dates.from} onChange={e => setTo(e.target.value)} /></label>
+      </div>
+      <p className="dates-bar__note">
+        {checking ? 'Checking which vehicles are free…'
+          : unknown ? 'We couldn’t check the dates right now — we’ll confirm availability when you book.'
+          : bookedCount ? <>{bookedCount} booked on these dates {showBooked ? 'shown last' : 'hidden'} · <button type="button" onClick={() => onShowBooked(!showBooked)}>{showBooked ? 'Hide them' : 'Show them'}</button></>
+          : 'Every vehicle is free on these dates.'}
+      </p>
+      <button type="button" className="dates-bar__clear" onClick={() => onChange(null)} title="Show all vehicles, any dates"><Icon name="x" size="sm" />Any dates</button>
+    </div>
   );
 }

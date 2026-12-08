@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
-import { Price } from '../context/AppContext';
+import { Price, useApp } from '../context/AppContext';
 import { fetchReviews, useCatalog, useFleet } from '../lib/fleet';
 import { useRoute } from '../lib/router';
 import { CONTACT } from '../data/site';
@@ -150,6 +150,7 @@ export default function VehicleModal() {
     <div className="vmodal" role="dialog" aria-modal="true" aria-label={v.name} onClick={e => e.target === e.currentTarget && close()}>
       <div className="vmodal__panel">
         <button className="vmodal__close icon-btn" aria-label="Close" onClick={close}><Icon name="x" /></button>
+        <ShareVehicle v={v} />
 
         {/* Gallery */}
         <div className="vmodal__gallery">
@@ -220,6 +221,68 @@ export default function VehicleModal() {
         </div>
 
       </div>
+    </div>
+  );
+}
+
+/** The link that opens this vehicle's details on the website */
+export const vehicleLink = v => `${window.location.origin}/vehicles?vehicle=${encodeURIComponent(v.id)}`;
+
+/**
+ * Share button: the phone's own share sheet where there is one (WhatsApp, Messenger, …),
+ * otherwise a small menu — copy the link, WhatsApp, Facebook.
+ */
+function ShareVehicle({ v }) {
+  const { showToast, formatPrice } = useApp();
+  const [open, setOpen] = useState(false);
+  const box = useRef(null);
+  const url = vehicleLink(v);
+  const text = `${v.name} — from ${formatPrice(v.price)} / day at Ceylon Rent A Cars`;
+  const done = method => { track('share', { method, content_type: 'vehicle', item_id: String(v.id) }); setOpen(false); };
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = e => { if (box.current && !box.current.contains(e.target)) setOpen(false); };
+    const esc = e => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); } };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', esc, true);
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', esc, true); };
+  }, [open]);
+
+  const share = async () => {
+    // phones / tablets: the system share sheet
+    if (navigator.share && window.matchMedia('(pointer: coarse)').matches) {
+      try { await navigator.share({ title: v.name, text, url }); done('native'); } catch { /* closed without sharing */ }
+      return;
+    }
+    setOpen(o => !o);
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Link copied — paste it anywhere to share this vehicle.');
+    } catch {
+      window.prompt('Copy this link:', url);
+    }
+    done('copy');
+  };
+
+  return (
+    <div className="vshare" ref={box}>
+      <button type="button" className="vshare__btn icon-btn" aria-label={`Share ${v.name}`} aria-haspopup="menu" aria-expanded={open} title="Share" onClick={share}>
+        <Icon name="share" />
+      </button>
+      {open && (
+        <div className="vshare__menu" role="menu">
+          <button type="button" role="menuitem" onClick={copy}><Icon name="link" size="sm" />Copy link</button>
+          <a role="menuitem" href={`https://wa.me/?text=${encodeURIComponent(`${text}\n${url}`)}`} target="_blank" rel="noopener noreferrer" onClick={() => done('whatsapp')}>
+            <Icon name="chat" size="sm" />WhatsApp
+          </a>
+          <a role="menuitem" href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}`} target="_blank" rel="noopener noreferrer" onClick={() => done('facebook')}>
+            <Icon name="fb" size="sm" />Facebook
+          </a>
+        </div>
+      )}
     </div>
   );
 }

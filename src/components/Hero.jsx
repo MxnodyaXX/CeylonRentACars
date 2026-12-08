@@ -233,12 +233,14 @@ export default function Hero({ revealed = true }) {
     cancelAnimationFrame(raf.current);
     raf.current = requestAnimationFrame(() => {
       const el = sectionRef.current;
+      if (!el) return;   // the page changed before this frame
       const r = el.getBoundingClientRect();
       el.style.setProperty('--mx', ((clientX - r.left) / r.width - 0.5) * 2);
       el.style.setProperty('--my', ((clientY - r.top) / r.height - 0.5) * 2);
     });
   };
   const onMouseLeave = () => {
+    if (!sectionRef.current) return;
     sectionRef.current.style.setProperty('--mx', 0);
     sectionRef.current.style.setProperty('--my', 0);
   };

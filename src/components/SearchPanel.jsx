@@ -3,13 +3,14 @@ import { Icon } from './Icon';
 import { PICKUP_LOCATIONS, VEHICLE_TYPES } from '../data/site';
 import { useApp } from '../context/AppContext';
 import { track } from '../lib/analytics';
+import { navigate } from '../lib/router';
 
 const AIRPORT = PICKUP_LOCATIONS[0];
 
 const MODES = [
-  { id: 'self', label: 'Self Drive', icon: 'key', note: 'No sign-up needed to browse — free cancellation on most vehicles.' },
-  { id: 'driver', label: 'With Driver', icon: 'wheel', note: 'English-speaking drivers. Driver meals and lodging shown upfront.' },
-  { id: 'airport', label: 'Airport Pickup', icon: 'plane', note: 'Meet & greet at CMB arrivals, 24 hours a day.' },
+  { id: 'self', label: 'Self Drive', book: 'Self drive', icon: 'key', note: 'No sign-up needed to browse — free cancellation on most vehicles.' },
+  { id: 'driver', label: 'With Driver', book: 'With driver', icon: 'wheel', note: 'English-speaking drivers. Driver meals and lodging shown upfront.' },
+  { id: 'airport', label: 'Airport Pickup', book: 'Airport pickup', icon: 'plane', note: 'Meet & greet at CMB arrivals, 24 hours a day.' },
 ];
 
 const toISO = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -58,8 +59,11 @@ export default function SearchPanel() {
       rental_mode: mode, vehicle_type: form.type, rental_days: days,
       pickup_location: PICKUP_LOCATIONS.includes(form.pickup) ? form.pickup : 'Other',
     });
-    showToast(`Showing vehicles near ${where} for ${days} day${days > 1 ? 's' : ''}.`);
-    document.getElementById('vehicles')?.scrollIntoView({ behavior: 'smooth' });
+    showToast(`Showing vehicles free in ${where} for ${days} day${days > 1 ? 's' : ''}.`);
+    // the fleet page, showing only the vehicles free on these dates (and the type picked)
+    const q = new URLSearchParams({ from: form.pickupDate, to: form.returnDate, mode: MODES.find(m => m.id === mode).book });
+    if (form.type !== VEHICLE_TYPES[0]) q.set('type', form.type.toLowerCase());
+    navigate(`/vehicles?${q}`);
   };
 
   const note = MODES.find(m => m.id === mode).note;
