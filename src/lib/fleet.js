@@ -79,6 +79,8 @@ function toCard(row) {
     badgeLight: LIGHT_BADGES.includes(row.badge),
     hires: row.completed_hires ?? null,   // completed trips (counted in the DB)
     available: row.available ?? null,     // catalog only: status is 'Available' right now
+    // catalog only: taken out of use in the admin — 'maintenance' | 'service' | 'unavailable' (null = in use)
+    offReason: row.off_reason ?? null,
     transKind: /auto|cvt/i.test(row.transmission || 'Automatic') ? 'automatic' : 'manual',
     // Details specs (admin: Vehicles → Edit) and review summary (admin: vehicle details → reviews)
     mileage: toNum(row.mileage),
@@ -419,6 +421,9 @@ export function useFeedbackVehicles() {
   }, []);
   return list;
 }
+
+/** a car taken out of use in the admin (catalog off_reason), as the website says it */
+export const OFF_TEXT = { maintenance: 'Under maintenance', service: 'In for service', unavailable: 'Not available right now' };
 
 /* ---------------- Booking page ---------------- */
 

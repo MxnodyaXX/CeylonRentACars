@@ -528,6 +528,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .vmodal__tags .verified { position: static; }
 .vmodal__badge { font-size: 12px; font-weight: 700; color: #fff; background: var(--red); padding: 4px 10px; border-radius: 6px; }
 .vmodal__name { font-size: clamp(26px, 3vw, 36px); line-height: 1.1; letter-spacing: -.02em; }
+.vmodal__off { align-self: flex-start; margin: 0; white-space: normal; }
 .vmodal__specs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 6px; }
 .vmodal__specs li { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px; background: rgba(255, 255, 255, .04); border: 1px solid var(--line); }
 .vmodal__specs li > svg { color: var(--red-hi); flex-shrink: 0; }
@@ -2634,3 +2635,63 @@ html:has(.wed-section--screen) { scroll-snap-type: y proximity; }
 /* Header with the Weddings link: tighter links, then the menu button before anything is squeezed */
 @media (max-width: 1400px) { .nav a { padding: 8px 10px; font-size: 13.5px; } }
 @media (max-width: 1290px) { .nav { display: none; } .burger { display: grid; } .header__actions { margin-left: auto; } }
+
+/* ===================== Christmas (components/Christmas.jsx, lib/season.js) ===================== */
+.xmas-snow { position: fixed; inset: 0; z-index: 45; pointer-events: none; }
+.xmas-toggle {
+  position: fixed; left: 20px; bottom: calc(20px + env(safe-area-inset-bottom)); z-index: 60;
+  display: inline-flex; align-items: center; gap: 7px; padding: 9px 14px; border-radius: 999px;
+  font: inherit; font-size: 13px; font-weight: 700; color: var(--text);
+  background: rgba(18, 18, 21, .85); border: 1px solid var(--line-2); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  transition: border-color .2s, transform .2s;
+}
+.xmas-toggle:hover { border-color: #fff; transform: translateY(-2px); }
+.xmas-toggle span { font-size: 15px; line-height: 1; }
+.xmas-toggle.is-on span { animation: xmas-spin 6s linear infinite; }
+@keyframes xmas-spin { to { transform: rotate(360deg); } }
+
+/* the greeting bar above the header */
+.xmas-bar {
+  position: relative; z-index: 51; display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 8px 44px; font-size: 13.5px; color: #fff; text-align: center;
+  background:
+    repeating-linear-gradient(135deg, rgba(255,255,255,.05) 0 10px, transparent 10px 20px),
+    linear-gradient(90deg, #0f5132, #14532d 30%, #7f1d1d 70%, #991b1b);
+}
+.xmas-bar p { margin: 0; }
+.xmas-bar b { margin-left: 6px; }
+.xmas-bar a { color: #fde68a; font-weight: 700; text-decoration: underline; }
+.xmas-bar button { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; border-radius: 8px; font-size: 20px; line-height: 1; color: #fff; opacity: .8; }
+.xmas-bar button:hover { opacity: 1; background: rgba(255,255,255,.12); }
+@media (max-width: 640px) { .xmas-bar__more { display: none; } }
+
+/* fairy lights hanging under the header */
+.xmas-lights {
+  position: absolute; left: 0; right: 0; bottom: -14px; height: 22px; pointer-events: none; z-index: 1;
+  display: flex; justify-content: space-between; padding: 0 1.2vw;
+  background: radial-gradient(120% 22px at 50% -8px, transparent 70%, rgba(255,255,255,.18) 72%, transparent 76%) 0 0 / 5vw 22px repeat-x;
+}
+.xmas-lights i {
+  --c: #ef4444; width: 7px; height: 11px; border-radius: 50% 50% 45% 45%; margin-top: calc(6px + 4px * sin(var(--i) * 1rad));
+  background: var(--c); box-shadow: 0 0 10px 2px var(--c);
+  animation: xmas-twinkle 1.6s ease-in-out infinite; animation-delay: calc(var(--i) * -0.37s);
+}
+.xmas-lights i:nth-child(4n+2) { --c: #22c55e; }
+.xmas-lights i:nth-child(4n+3) { --c: #facc15; }
+.xmas-lights i:nth-child(4n+4) { --c: #38bdf8; }
+.xmas-lights i::before { content: ''; display: block; width: 5px; height: 3px; margin: -3px auto 0; border-radius: 1px; background: #3f3f46; }
+@keyframes xmas-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: .35; box-shadow: 0 0 3px 0 var(--c); } }
+@media (max-width: 760px) { .xmas-lights i:nth-child(n+21) { display: none; } }
+
+/* Santa hat on the logo emblem */
+.logo__emblem-wrap { position: relative; display: block; }
+.xmas-hat { position: absolute; width: 36px; left: 8px; top: -14px; transform: rotate(-18deg); filter: drop-shadow(0 3px 4px rgba(0,0,0,.45)); pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .xmas-lights i, .xmas-toggle.is-on span { animation: none; }
+}
+@media (max-width: 640px) {
+  .xmas-toggle { left: 14px; bottom: calc(16px + env(safe-area-inset-bottom)); width: 42px; height: 42px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
+  .xmas-toggle span { font-size: 18px; }
+  .xmas-hat { width: 30px; left: 5px; top: -12px; }
+}

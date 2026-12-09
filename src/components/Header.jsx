@@ -4,6 +4,7 @@ import { NAV_LINKS } from '../data/site';
 import { CURRENCIES, useApp } from '../context/AppContext';
 import { useActiveSection } from '../hooks/useMotion';
 import { useRoute } from '../lib/router';
+import { FairyLights, SantaHat } from './Christmas';
 
 const SECTION_IDS = ['hero', 'vehicles', 'how', 'why', 'deals', 'faq'];
 
@@ -17,7 +18,7 @@ export function Logo({ variant = 'lockup', href = '#top', className = '' }) {
         <img src="/img/brand/logo-dark.png" alt="Ceylon Rent A Cars" className="logo__full" />
       ) : (
         <>
-          <img src="/img/brand/emblem-dark.png" alt="" className="logo__emblem" />
+          <span className="logo__emblem-wrap"><img src="/img/brand/emblem-dark.png" alt="" className="logo__emblem" /><SantaHat /></span>
           <img src="/img/brand/wordmark-dark.png" alt="Ceylon Rent A Cars" className="logo__wordmark" />
         </>
       )}
@@ -65,6 +66,7 @@ export default function Header() {
   return (
     <>
       <header className={`header${scrolled ? ' is-scrolled' : ''}`} id="top">
+        <FairyLights />
         <div className="container header__inner">
           <Logo />
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { Price, useApp } from '../context/AppContext';
-import { fetchReviews, useCatalog, useFleet } from '../lib/fleet';
+import { OFF_TEXT, fetchReviews, useCatalog, useFleet } from '../lib/fleet';
 import { useRoute } from '../lib/router';
 import { CONTACT } from '../data/site';
 import { track, vehicleItem } from '../lib/analytics';
@@ -191,6 +191,7 @@ export default function VehicleModal() {
             )}
           </div>
           <h2 className="vmodal__name">{v.name}</h2>
+          {v.offReason && <p className="avail avail--busy vmodal__off"><i />{OFF_TEXT[v.offReason] ?? OFF_TEXT.unavailable} — call us and we’ll tell you when it’s back</p>}
           <p className="loc"><Icon name="pin" size="sm" />{v.location}</p>
 
           <ul className="vmodal__specs">
@@ -215,7 +216,7 @@ export default function VehicleModal() {
           <p className="vmodal__note">Final price depends on your dates and pickup location — you'll see the full total before you pay.</p>
 
           <div className="vmodal__ctas">
-            <a href={`/book?v=${encodeURIComponent(v.id)}`} className="btn btn--red" onClick={close}>Book Now <Icon name="arrow" size="sm" /></a>
+            {!v.offReason && <a href={`/book?v=${encodeURIComponent(v.id)}`} className="btn btn--red" onClick={close}>Book Now <Icon name="arrow" size="sm" /></a>}
             <a href={`tel:${CONTACT.tel}`} className="btn btn--ghost"><Icon name="phone" size="sm" />Ask about this car</a>
           </div>
         </div>

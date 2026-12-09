@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { Price } from '../context/AppContext';
-import { fetchBookedBetween, useCatalog } from '../lib/fleet';
+import { OFF_TEXT, fetchBookedBetween, useCatalog } from '../lib/fleet';
 import { openVehicle } from './VehicleModal';
 import { track } from '../lib/analytics';
 import { CONTACT } from '../data/site';
@@ -75,7 +75,8 @@ export function VehicleRow({ v, bookQuery = '', action, freeFor }) {
           {v.reviewCount > 0 && v.rating != null && (
             <span className="rating-tag"><Icon name="star" size="sm" />{v.rating.toFixed(1)} ({v.reviewCount})</span>
           )}
-          {freeFor ? <span className="avail"><i />Free {freeFor}</span> : <>
+          {v.offReason ? <span className="avail avail--busy"><i />{OFF_TEXT[v.offReason] ?? OFF_TEXT.unavailable}</span>
+            : freeFor ? <span className="avail"><i />Free {freeFor}</span> : <>
             {v.available === true && <span className="avail"><i />Available now</span>}
             {v.available === false && <span className="avail avail--busy"><i />Currently booked</span>}
           </>}
@@ -87,7 +88,9 @@ export function VehicleRow({ v, bookQuery = '', action, freeFor }) {
         <Price lkr={v.price} as="strong" />
         <span className="vrow__per">per day</span>
         <div className="vrow__btns">
-          {action ?? <a href={`/book?v=${encodeURIComponent(v.id)}${bookQuery}`} className="btn btn--red btn--sm">Book <Icon name="arrow" size="sm" /></a>}
+          {action ?? (v.offReason
+            ? <a href={`tel:${CONTACT.tel}`} className="btn btn--ghost btn--sm"><Icon name="phone" size="sm" />Ask us</a>
+            : <a href={`/book?v=${encodeURIComponent(v.id)}${bookQuery}`} className="btn btn--red btn--sm">Book <Icon name="arrow" size="sm" /></a>)}
           <button type="button" className="btn btn--ghost btn--sm" onClick={() => openVehicle(v)}>Details</button>
         </div>
       </div>
@@ -139,7 +142,7 @@ export default function AllVehicles({ search = '' }) {
     if (next) { q.set('from', next.from); q.set('to', next.to); } else { q.delete('from'); q.delete('to'); q.delete('mode'); }
     history.replaceState(null, '', `${window.location.pathname}${q.toString() ? `?${q}` : ''}`);
   };
-  const isBooked = v => !!(dates && booked && booked.has(String(v.id)));
+  const isBooked = v => !!(dates && (v.offReason || (booked && booked.has(String(v.id)))));
   const freeFor = dates && booked ? `${niceDay(dates.from)} – ${niceDay(dates.to)}` : '';
   const bookQuery = dates ? `&from=${dates.from}&to=${dates.to}${dates.mode ? `&mode=${encodeURIComponent(dates.mode)}` : ''}` : '';
 
@@ -171,7 +174,7 @@ export default function AllVehicles({ search = '' }) {
     // free on the searched dates first
     return [...list].sort((a, b) => isBooked(a) - isBooked(b) || by(a, b));
   }, [vehicles, words, typeSel, fuelSel, minSeats, trans, range, bounds, availableOnly, sort, dates, booked, showBooked]); // eslint-disable-line react-hooks/exhaustive-deps
-  const bookedCount = dates && booked ? vehicles.filter(v => booked.has(String(v.id))).length : 0;
+  const bookedCount = dates ? vehicles.filter(isBooked).length : 0;
 
   const activeCount = typeSel.size + fuelSel.size + (minSeats ? 1 : 0) + (trans !== 'all' ? 1 : 0) + (price ? 1 : 0) + (availableOnly ? 1 : 0);
   const clearAll = () => {
@@ -338,7 +341,7 @@ export default function AllVehicles({ search = '' }) {
 
             {status !== 'loading' && !checking && results.map(v => (
               isBooked(v)
-                ? <VehicleRow key={v.id} v={v} action={<span className="avail avail--busy"><i />Booked on your dates</span>} />
+                ? <VehicleRow key={v.id} v={v} action={<span className="avail avail--busy"><i />{v.offReason ? 'Not available' : 'Booked on your dates'}</span>} />
                 : <VehicleRow key={v.id} v={v} bookQuery={bookQuery} freeFor={freeFor} />
             ))}
             {checking && [0, 1, 2].map(i => <div key={`c${i}`} className="vrow vrow--skeleton" />)}
@@ -418,7 +421,7 @@ function DatesBar({ dates, onChange, checking, unknown, bookedCount, showBooked,
       <p className="dates-bar__note">
         {checking ? 'Checking which vehicles are free…'
           : unknown ? 'We couldn’t check the dates right now — we’ll confirm availability when you book.'
-          : bookedCount ? <>{bookedCount} booked on these dates {showBooked ? 'shown last' : 'hidden'} · <button type="button" onClick={() => onShowBooked(!showBooked)}>{showBooked ? 'Hide them' : 'Show them'}</button></>
+          : bookedCount ? <>{bookedCount} not free on these dates {showBooked ? 'shown last' : 'hidden'} · <button type="button" onClick={() => onShowBooked(!showBooked)}>{showBooked ? 'Hide them' : 'Show them'}</button></>
           : 'Every vehicle is free on these dates.'}
       </p>
       <button type="button" className="dates-bar__clear" onClick={() => onChange(null)} title="Show all vehicles, any dates"><Icon name="x" size="sm" />Any dates</button>

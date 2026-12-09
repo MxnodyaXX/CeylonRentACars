@@ -24,6 +24,7 @@ import { useLinkInterception, useRoute } from './lib/router';
 import { usePageSeo } from './lib/seo';
 import { initAnalytics, useClickTracking, usePageViews } from './lib/analytics';
 import ConsentBanner from './components/ConsentBanner';
+import { ChristmasBar, ChristmasSnow } from './components/Christmas';
 
 // Analytics only starts here if the visitor accepted on an earlier visit
 initAnalytics();
@@ -58,6 +59,7 @@ export default function App() {
     <>
       <IconSprite />
       <PageLoader heroReady={heroReady} onReveal={onReveal} />
+      <ChristmasBar />
       <Header />
       {path === '/vehicles' ? (
         <AllVehicles search={search} />
@@ -90,6 +92,7 @@ export default function App() {
         </main>
       )}
       <Footer />
+      <ChristmasSnow />
       <ConsentBanner />
       <VehicleModal />
       <AssistantChat />
