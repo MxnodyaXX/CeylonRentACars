@@ -1405,7 +1405,7 @@ export default function Bookings() {
                     </div>
                   )}
                   {why?.kind === 'maintenance' && (
-                    <p className="text-xs text-red-800 pl-1">This car is marked <b>In maintenance</b> on the Vehicles page, so it can't be booked for any dates. Change its status there when it's back on the road.</p>
+                    <p className="text-xs text-red-800 pl-1">This car is marked <b>{why.status === 'Maintenance' ? 'In maintenance' : why.status === 'Service' ? 'In for service' : 'Not available'}</b> on the Vehicles page, so it can't be booked for any dates. Set it back to Available there when it's back on the road.</p>
                   )}
                   {why?.kind === 'breakdown' && (
                     <div className="text-xs pl-1 space-y-1.5">

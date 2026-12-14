@@ -72,8 +72,9 @@ export default function BookingMessages({ b, by, canPay }: { b: Booking; by: str
   const steps = messageSteps(b, v, rows ?? []);
 
   /** the document that goes with it, opened to look at */
-  const viewDoc = (s: MessageStep) => {
-    const ok = s.kind === 'payment' && s.entryId ? printPaymentReceipt(b, v, s.entryId) : printInvoice(b, v);
+  const viewDoc = async (s: MessageStep) => {
+    // as it is sent: with the usual "Authorized by" signature
+    const ok = s.kind === 'payment' && s.entryId ? await printPaymentReceipt(b, v, s.entryId, { usual: true }) : printInvoice(b, v, { usual: true });
     if (!ok) toast.error('Not opened', 'Allow pop-ups for this site and try again.');
   };
   const send = async (s: MessageStep) => {

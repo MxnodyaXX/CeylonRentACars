@@ -19,11 +19,14 @@ const TEAM_PAGES: Record<string, StaffAbility | StaffPart | (StaffAbility | Staf
   // booking e-Agreements: the overview + exceptions, and Finance's payment checks (any one of the abilities)
   '/agreements': ['canViewInquiries', 'canSendAgreements', 'canVerifyPayments', 'canAgreementWording'],
   '/agreement-design': 'canAgreementDesign',
+  '/agreement-documents': 'canAgreementDocs',
   '/invoice-design': 'canDesignInvoice',
   '/sms-templates': ['canSmsTemplatesView', 'canSmsTemplatesEdit'],
   '/payment-checks': ['canVerifyPayments', 'canTakePayments'],
+  // vehicle owners who applied: the first call / the consultation (approving stays with the admin)
+  '/partners': ['canPartnerFirstCall', 'canPartnerConsult'],
   // Brian and IT only
-  '/partners': false, '/website': false, '/whatsapp-setup': false, '/whatsapp-templates': false, '/permissions': false,
+  '/website': false, '/whatsapp-setup': false, '/whatsapp-templates': false, '/permissions': false,
   '/errors': false,    // App errors — admin only (the database lets only an admin read them)
   '/changes': false,   // Undo changes — admin only (the database lets only an admin read the log and undo)
 };
@@ -31,7 +34,7 @@ const TEAM_PAGES: Record<string, StaffAbility | StaffPart | (StaffAbility | Staf
 const OWNER_PAGES: Record<string, Parameters<ReturnType<typeof useAuthStore.getState>['can']>[0] | true | false> = {
   '/': true, '/vehicles': true, '/bookings': true, '/commissions': true, '/notifications': true, '/settings': true,
   // never for owners: Inquiries, Messages and Customers — the customers are the company's (lib/ownerPrivacy)
-  '/inquiries': false, '/messages': false, '/customers': false, '/sms-log': false, '/changes': false, '/errors': false, '/agreement-design': false, '/invoice-design': false, '/sms-templates': false,
+  '/inquiries': false, '/messages': false, '/customers': false, '/sms-log': false, '/changes': false, '/errors': false, '/agreement-design': false, '/agreement-documents': false, '/invoice-design': false, '/sms-templates': false,
   '/expenses': 'canViewExpenses', '/drivers': 'canViewDrivers',
   '/handovers': 'canViewHandovers', '/referrals': 'canViewReferrals', '/incomplete': 'canViewIncomplete',
 };

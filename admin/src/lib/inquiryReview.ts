@@ -4,6 +4,7 @@
    ===================================================================== */
 import type { Booking, Inquiry, InquiryQuote, Vehicle } from '../types';
 import { FollowUp, parseRequest } from './inquiryFollowups';
+import { isOutOfUse } from './vehicleStatus';
 
 export type Temperature = 'New' | 'Hot' | 'Warm' | 'Cold';
 
@@ -102,7 +103,7 @@ export function alternativesFor(
   const seats = requested?.seats ?? 0;
   const price = requested?.dailyRent ?? 0;
   const list = vehicles
-    .filter((v) => v.id !== requested?.id && v.status !== 'Maintenance')
+    .filter((v) => v.id !== requested?.id && !isOutOfUse(v.status))
     .filter((v) => (v.seats ?? 0) >= seats && (!price || Math.abs(v.dailyRent - price) <= price * 0.5))
     .filter((v) => isAvailable(v.id, inq.startDate, inq.endDate))
     .sort((a, b) => Math.abs(a.dailyRent - price) - Math.abs(b.dailyRent - price))

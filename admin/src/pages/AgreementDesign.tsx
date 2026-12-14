@@ -19,6 +19,7 @@ import {
 import type { StaffPart, StaffAbility } from '../types/auth';
 import Modal from '../components/ui/Modal';
 import { askConfirm } from '../lib/dialog';
+import { signatureValues, useSignatures } from '../lib/signatures';
 import { STARTERS, starterDesign, type StarterKind } from '../lib/starterDesigns';
 
 /* A scribble shown for signatures in the sample preview */
@@ -46,7 +47,7 @@ function elementName(el: TplElement) {
     return m ? fieldLabel(m[1]) : t.slice(0, 34) || 'Text';
   }
   if (el.kind === 'check') return `Tick if ${fieldLabel(el.field ?? '')} = ${el.equals || '…'}`;
-  if (el.kind === 'signature') return el.field === 'return' ? 'Customer signature (return)' : 'Customer signature (handover)';
+  if (el.kind === 'signature') return el.field === 'company' ? 'Authorized by — Ceylon Rent A Cars' : el.field === 'return' ? 'Customer signature (return)' : 'Customer signature (handover)';
   if (el.kind === 'breakdown') return 'Charge breakdown (how the total was worked out)';
   if (el.kind === 'rentalTable') return 'Rental days table';
   if (el.kind === 'chargesTable') return 'Charges & deductions table';
@@ -233,14 +234,18 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
   const selEls = tpl.elements.filter((e) => selSet.has(e.id));
 
   /* values shown on the canvas */
+  // the usual 'Authorized by' signature, shown in the preview (the real one is chosen when printing)
+  const sigs = useSignatures();
+  useEffect(() => { if (!sigs.loaded) void sigs.refresh(); }, [sigs.loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  const usualSig = sigs.list.find((x) => x.userId === sigs.defaultId) ?? null;
   const values = useMemo(() => {
     if (preview === 'fields') return null;
-    if (preview === 'sample') return applyTerms({ ...SAMPLE_VALUES, 'sig:pickup': SAMPLE_SIG, 'sig:return': SAMPLE_SIG }, tpl.terms);
+    if (preview === 'sample') return applyTerms({ ...SAMPLE_VALUES, 'sig:pickup': SAMPLE_SIG, 'sig:return': SAMPLE_SIG, ...(usualSig ? signatureValues(usualSig) : { 'sig:company': SAMPLE_SIG }) }, tpl.terms);
     const b = bookings.find((x) => x.id === preview);
     if (!b) return null;
     const v = vehicles.find((x) => x.id === b.vehicleId);
-    return applyTerms(agreementValues(b, v, { owner: owners.find((o) => o.id === v?.ownerId), driverName: drivers.find((d) => d.id === b.driverId)?.name, staff: me }), tpl.terms);
-  }, [preview, bookings, vehicles, owners, drivers, me, tpl.terms]);
+    return applyTerms({ ...agreementValues(b, v, { owner: owners.find((o) => o.id === v?.ownerId), driverName: drivers.find((d) => d.id === b.driverId)?.name, staff: me }), ...signatureValues(usualSig) }, tpl.terms);
+  }, [preview, bookings, vehicles, owners, drivers, me, tpl.terms, usualSig]);
 
   const bookingOptions: SelectOption[] = useMemo(() => [
     { value: 'fields', label: 'Show field names' },
@@ -494,7 +499,7 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
     } else if (el.kind === 'signature') {
       const s = values?.[`sig:${el.field || 'pickup'}`];
       body = s ? <img src={s} alt="" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain', objectPosition: 'left center' }} />
-        : <div className="absolute inset-0 border border-dashed border-sky-400 bg-sky-50/60 grid place-items-center text-sky-700" style={{ fontSize: Math.max(8, 2.6 * scale) }}>{values ? '' : 'Customer signature'}</div>;
+        : <div className="absolute inset-0 border border-dashed border-sky-400 bg-sky-50/60 grid place-items-center text-sky-700" style={{ fontSize: Math.max(8, 2.6 * scale) }}>{values ? '' : el.field === 'company' ? 'Authorized by (CRAC)' : 'Customer signature'}</div>;
     } else if (el.kind === 'check') {
       // field names: a faint tick + what it's for ("Other"), so it's clear none are ticked yet;
       // a booking / the sample: ticked only when it matches, like the print
@@ -983,7 +988,7 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
 
                 {selected.kind === 'signature' && (
                   <div className="flex gap-1.5">
-                    {([['pickup', 'Signed at handover'], ['return', 'Signed at return']] as const).map(([k, l]) => (
+                    {([['pickup', 'Customer · handover'], ['return', 'Customer · return'], ['company', 'Authorized by (CRAC)']] as const).map(([k, l]) => (
                       <button key={k} type="button" onClick={() => patch(selected.id, { field: k })} className={`px-2 py-1 rounded text-xs font-semibold ${(selected.field || 'pickup') === k ? 'bg-navy-800 text-white' : 'bg-navy-50 text-navy-600'}`}>{l}</button>
                     ))}
                   </div>

@@ -17,6 +17,7 @@ export default function DialogHost() {
     // focus the answer box (selected when it's text to copy), else the main button
     const t = setTimeout(() => {
       if (req.kind === 'text') { input.current?.focus(); if (req.opts.copy) input.current?.select(); }
+      else if (req.kind === 'choice') (document.querySelector('[data-preferred="1"]') as HTMLButtonElement | null)?.focus();
       else okBtn.current?.focus();
     }, 30);
     return () => clearTimeout(t);
@@ -27,9 +28,11 @@ export default function DialogHost() {
   const danger = !copy && isDanger(req.message, req.opts);
   const finish = (ok: boolean) => {
     if (req.kind === 'confirm') req.resolve(ok);
+    else if (req.kind === 'choice') req.resolve(null);
     else req.resolve(ok && !copy ? text : null);
     done();
   };
+  const pick = (v: string) => { if (req.kind === 'choice') { req.resolve(v); done(); } };
   // a long question: its first line is the heading, the rest the detail
   const [head, ...rest] = req.message.split('\n');
   const title = req.opts.title ?? (rest.length ? head : undefined);
@@ -61,13 +64,25 @@ export default function DialogHost() {
           </form>
         )}
 
+        {req.kind === 'choice' && (
+          <div className="mt-4 space-y-2">
+            {req.opts.options.map((o) => (
+              <button key={o.value} type="button" onClick={() => pick(o.value)} data-preferred={o.value === req.opts.preferred ? '1' : undefined}
+                      className={`w-full flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left hover:bg-navy-50 focus:outline-none focus:ring-2 focus:ring-navy-300 ${o.value === req.opts.preferred ? 'border-navy-700 bg-navy-50/60' : 'border-navy-100'}`}>
+                {o.image !== undefined && <span className="w-24 h-10 flex-shrink-0 rounded-lg bg-white border border-navy-100 grid place-items-center overflow-hidden">{o.image ? <img src={o.image} alt="" className="max-w-full max-h-full object-contain" /> : <span className="text-[10px] text-navy-300">none</span>}</span>}
+                <span className="min-w-0 flex-1"><span className="block text-sm font-semibold text-navy-800">{o.label}</span>{o.sub && <span className="block text-xs text-navy-400">{o.sub}</span>}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="mt-5 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
           {!copy && <button type="button" onClick={() => finish(false)} className="btn-secondary !py-2 text-sm">{req.opts.cancelLabel ?? 'Cancel'}</button>}
-          <button ref={okBtn} type="button" onClick={() => finish(true)}
+          {req.kind !== 'choice' && <button ref={okBtn} type="button" onClick={() => finish(true)}
                   disabled={req.kind === 'text' && !copy && !req.opts.optional && !text.trim()}
                   className={`${danger ? 'bg-red-600 hover:bg-red-700 text-white rounded-xl font-semibold px-4 transition-colors' : 'btn-primary'} !py-2 text-sm disabled:opacity-40`}>
             {copy ? 'Close' : req.kind === 'text' ? (req.opts.confirmLabel ?? 'OK') : mainLabel(req.message, req.opts)}
-          </button>
+          </button>}
         </div>
       </div>
     </div>,

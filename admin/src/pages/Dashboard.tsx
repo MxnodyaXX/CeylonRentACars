@@ -1,3 +1,4 @@
+import { isOutOfUse } from '../lib/vehicleStatus';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { companyBooks } from '../lib/personal';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
@@ -91,7 +92,7 @@ function CompanyDashboard({ admin, staff, can, name }: { admin: boolean; staff: 
   const lateStart = live.filter((b) => b.status === 'Confirmed' && b.startDate < today);
   const onRent = st.vehicles.filter((v) => v.status === 'Ongoing');
   const free = st.vehicles.filter((v) => v.status === 'Available');
-  const repair = st.vehicles.filter((v) => v.status === 'Maintenance');
+  const repair = st.vehicles.filter((v) => isOutOfUse(v.status));
   const daysLate = (b: Booking) => Math.max(0, Math.round((new Date(`${today}T00:00:00`).getTime() - new Date(`${b.endDate}T00:00:00`).getTime()) / 864e5));
 
   // ── commission on trips still running (what the company will earn when they finish) ──
@@ -270,7 +271,7 @@ function CompanyDashboard({ admin, staff, can, name }: { admin: boolean; staff: 
               return (
                 <Link key={v.id} to="/vehicles" className="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[13rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-lg px-1 py-1 hover:bg-navy-50/70">
                   <span className="text-sm text-navy-800 truncate">{v.model} <span className="text-navy-400">{v.vehicleNumber}</span>
-                    {v.status === 'Maintenance' && <span className="ml-1 text-[10px] font-semibold text-red-600">repair</span>}
+                    {isOutOfUse(v.status) && <span className="ml-1 text-[10px] font-semibold text-red-600">{v.status === 'Maintenance' ? 'repair' : v.status === 'Service' ? 'service' : 'off'}</span>}
                     {idle && <span className="ml-1 text-[10px] font-semibold text-amber-600">idle</span>}</span>
                   <span className="order-3 sm:order-none col-span-2 sm:col-span-1 flex items-center gap-2">
                     <span className="flex-1 h-2 rounded-full bg-navy-100 overflow-hidden"><span className={`block h-full rounded-full ${pct >= 60 ? 'bg-emerald-500' : pct >= 25 ? 'bg-sky-500' : 'bg-amber-400'}`} style={{ width: `${pct}%` }} /></span>

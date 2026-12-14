@@ -37,6 +37,7 @@ export const ABILITIES: AbilityInfo[] = [
   { key: 'canViewDrivers',      group: 'People',   label: 'Drivers',                  hint: 'Drivers page: add and update drivers, schedules' },
   { key: 'canViewOwners',       group: 'People',   label: 'Vehicle owners (view)',    hint: 'Owners page — contact details and their cars, read only' },
   { key: 'canViewFeedback',     group: 'People',   label: 'Customer feedback',        hint: 'Feedback page: reviews and complaints' },
+  { key: 'canHandlePartners',   group: 'People',   label: 'Vehicle owner applications', hint: 'Partner applications: owners who want to list their car — the first call and the consultation (approving stays with the admin)' },
 ];
 
 export interface JobInfo { key: StaffJob; label: string; person: string; summary: string; abilities: StaffAbility[] }
@@ -109,11 +110,16 @@ export const PARTS: Partial<Record<StaffAbility, PartInfo[]>> = {
   ],
   canEditAgreements: [
     { key: 'canAgreementDesign',  label: 'Printed agreement design', hint: 'Settings → Agreement design: the PDF, and where each booking field is printed' },
+    { key: 'canAgreementDocs',    label: 'Agreement documents (Word)', hint: 'Settings → Agreement documents: edit the owner, driver and renter agreements, print them, download them for Word' },
     { key: 'canAgreementWording', label: 'e-Agreement wording',      hint: 'e-Agreements → Wording: write a new version as a draft (the Managing Director approves it)' },
   ],
   canSmsTemplates: [
     { key: 'canSmsTemplatesView', label: 'View SMS templates', hint: 'Read every text, see what it costs in units and preview it' },
     { key: 'canSmsTemplatesEdit', label: 'Edit SMS templates', hint: 'Change the wording, or put a text back to the original' },
+  ],
+  canHandlePartners: [
+    { key: 'canPartnerFirstCall', label: 'First call (marketing)', hint: 'Call the owner, explain how we work, note how they responded and give the OK to go ahead' },
+    { key: 'canPartnerConsult',   label: 'Consultation & documents', hint: 'After the OK: the question form with the owner, their details, and asking for the NIC, documents and photos on WhatsApp' },
   ],
   canViewFinance: [
     { key: 'canFinanceCommissions', label: 'Commissions',      hint: 'Commissions page' },

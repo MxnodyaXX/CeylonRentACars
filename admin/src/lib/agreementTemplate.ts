@@ -9,11 +9,12 @@
    the rental days and the other charges & deductions.
    ===================================================================== */
 import type { Booking, Owner, PaymentEntry, Vehicle } from '../types';
-import { bookingNo, depositHeld, ledgerOf, priceBreakdown } from './bookingRecord';
+import { bookingNo, depositDue, depositHeld, dueAtPickup, finalBillCharges, ledgerOf, priceBreakdown } from './bookingRecord';
 import { durationLabel } from './rentalPeriod';
 import { fullDayRate } from './partDay';
 import { supabase, supabaseEnabled } from './supabase';
 import { DEFAULT_POLICIES, rentalAgreementHtml } from './printAgreement';
+import { askSignatory, signatureValues, type StaffSignature } from './signatures';
 
 export type TplKind = 'text' | 'box' | 'line' | 'check' | 'signature' | 'image' | 'breakdown' | 'rentalTable' | 'chargesTable' | 'summaryTable';
 
@@ -31,7 +32,7 @@ export const TABLE_COLS: Record<'rentalTable' | 'chargesTable', string[]> = {
 };
 
 /** The payment summary's lines, in order — each one's wording, fill and on/off can be changed in the designer */
-export type SummaryKey = 'total' | 'advance' | 'paid' | 'payable' | 'overpaid' | 'deposit' | 'final' | 'refund';
+export type SummaryKey = 'total' | 'advance' | 'paid' | 'payable' | 'overpaid' | 'deposit' | 'depositDue' | 'handoverDue' | 'final' | 'refund';
 export const SUMMARY_ROWS: { key: SummaryKey; label: string; fill: string; bold: boolean; hint: string }[] = [
   { key: 'total', label: 'Total Charges', fill: '#d9d9d9', bold: true, hint: 'the rent + other charges − discounts' },
   { key: 'advance', label: 'Less: Advance Payment', fill: '', bold: false, hint: 'the advance already received (only when there is one)' },
@@ -39,6 +40,8 @@ export const SUMMARY_ROWS: { key: SummaryKey; label: string; fill: string; bold:
   { key: 'payable', label: 'Amount Payable (Excl. Deposit)', fill: '#f6dcdf', bold: true, hint: 'what is still to pay before the deposit (when they paid too much, the line below shows instead)' },
   { key: 'overpaid', label: 'Overpayment Held', fill: '#f6dcdf', bold: true, hint: 'they paid more than the bill — the extra we hold (shows instead of Amount payable)' },
   { key: 'deposit', label: 'Security Deposit (Refundable)', fill: '', bold: false, hint: 'the cash deposit, or the item held (only when there is one)' },
+  { key: 'depositDue', label: 'Security Deposit Due', fill: '', bold: false, hint: 'the security deposit not received yet — to collect at the handover (only then)' },
+  { key: 'handoverDue', label: 'Total Due At Handover', fill: '#d03b3b', bold: true, hint: 'the rental still due + the deposit due — what the customer pays at the handover (only when a deposit is due; instead of the line below)' },
   { key: 'final', label: 'Payable After Security Deposit', fill: '#d03b3b', bold: true, hint: 'what is still to pay less the deposit (only when the customer still owes)' },
   { key: 'refund', label: 'Amount Receivable (To Customer)', fill: '#2f855a', bold: true, hint: 'what the customer gets back: the overpayment + the deposit (only then; instead of the line above)' },
 ];
@@ -57,7 +60,7 @@ export interface TplElement {
   fit?: boolean;                // shrink the text until it fits the box
   fill?: string;                // box: background colour (white = cover the dotted line)
   border?: string;              // box: border colour ('' = none)
-  field?: string;               // check: tick when this field's value equals `equals`; signature: 'pickup' | 'return'
+  field?: string;               // check: tick when this field's value equals `equals`; signature: 'pickup' | 'return' | 'company' (Authorized by — chosen at print)
   equals?: string;
   src?: string;                 // image
   showDetail?: boolean;         // breakdown: the small "how it was worked out" line under each item (default on)
@@ -211,7 +214,9 @@ export const FIELDS: TplField[] = [
   { key: 'bookingDate', label: 'Booking date (when it was made)', group: INVOICE_GROUP, sample: '20 Nov 2026' },
   { key: 'confirmTotal', label: 'Confirmation — total rental charges', group: INVOICE_GROUP, sample: '90,000.00' },
   { key: 'confirmReceived', label: 'Confirmation — received so far (advance + payments)', group: INVOICE_GROUP, sample: '10,000.00' },
-  { key: 'confirmBalance', label: 'Confirmation — balance due at pickup', group: INVOICE_GROUP, sample: '80,000.00' },
+  { key: 'confirmBalance', label: 'Confirmation — balance due at pickup (rental still due + any deposit not received yet)', group: INVOICE_GROUP, sample: '80,000.00' },
+  { key: 'depositDue', label: 'Security deposit due (not received yet)', group: INVOICE_GROUP, sample: '50,000.00' },
+  { key: 'totalDueAtHandover', label: 'Total due at handover (rental due + deposit due)', group: INVOICE_GROUP, sample: '130,000.00' },
   { key: 'depositStatus', label: 'Confirmation — security deposit (received / to pay at pickup)', group: INVOICE_GROUP, sample: 'To be paid at pickup' },
   { key: 'balanceLabel', label: 'Before the deposit — wording (Amount payable / Overpayment to be returned)', group: INVOICE_GROUP, sample: 'Amount Payable (Excl. Deposit)' },
   { key: 'balanceAmount', label: 'Before the deposit — amount (to pay, or the overpayment to give back)', group: INVOICE_GROUP, sample: '86,900.00' },
@@ -227,6 +232,7 @@ export const FIELDS: TplField[] = [
   { key: 'bookingRef', label: 'Booking ref', group: 'Agreement', sample: 'CRC-2026-K3F9' },
   { key: 'today', label: "Today's date", group: 'Agreement', sample: '17 Nov 2026' },
   { key: 'staff', label: 'Printed by (staff)', group: 'Agreement', sample: 'Manodya' },
+  { key: 'signedBy', label: 'Authorized by (name of whoever signs for the company)', group: 'Agreement', sample: 'Dinithi' },
   // Customer
   { key: 'customerName', label: 'Full name', group: 'Customer', sample: 'Janaka Ranga Thilakarathne' },
   { key: 'nic', label: 'NIC / Passport no.', group: 'Customer', sample: '199012345678' },
@@ -377,7 +383,9 @@ export function chargeRows(b: Booking, vehicle?: Vehicle): ChargeRow[] {
     desc: l.detail ? `${l.label} (${l.detail.split(' · ')[0]})` : l.label, type: l.amount < 0 ? 'Deduction' : 'Charge', amount: l.amount, part: 'bill' as const,
   }));
   if (b.depositType === 'cash' && (b.depositAmount ?? 0) > 0) rows.push({ desc: 'Security Deposit (Refundable)', type: 'Deposit', amount: b.depositAmount, part: 'deposit' });
-  else if (b.depositType) rows.push({ desc: `Security Deposit — ${b.depositAssetDescription || b.depositType}`, type: 'Deposit', part: 'deposit' });
+  else if (b.depositType && !depositDue(b)) rows.push({ desc: `Security Deposit — ${b.depositAssetDescription || b.depositType}`, type: 'Deposit', part: 'deposit' });
+  // agreed but not received yet: paid at the handover
+  if (depositDue(b) > 0) rows.push({ desc: 'Security Deposit Due (Refundable, at handover)', type: 'Deposit', amount: depositDue(b), part: 'deposit' });
   const adv = Math.min(p.paid, ledgerOf(b).filter((x) => x.kind === 'Advance').reduce((s, x) => s + x.amount, 0));
   if (adv > 0) rows.push({ desc: 'Advance Payment (Already Received)', type: 'Deduction', amount: -adv, part: 'paid' });
   // received during the rental (before the bill) — the final payment and the deposit used for the bill are what the bill asks for
@@ -417,6 +425,9 @@ export function summaryRows(b: Booking, vehicle?: Vehicle): SummaryRow[] {
   rows.push(s.overpaid > 0 ? { key: 'overpaid', amount: s.overpaid } : { key: 'payable', amount: s.payable });
   if (s.deposit > 0) rows.push({ key: 'deposit', amount: s.deposit });
   else if (b.depositType && b.depositType !== 'cash') rows.push({ key: 'deposit', text: b.depositAssetDescription || b.depositType });
+  // the deposit not received yet: it is paid at the handover together with the rental still due
+  const due = depositDue(b);
+  if (due > 0) { rows.push({ key: 'depositDue', amount: due }, { key: 'handoverDue', amount: Math.max(0, s.payable - finalBillCharges(b)) + due }); return rows; }
   rows.push(s.net >= 0 ? { key: 'final', amount: s.net } : { key: 'refund', amount: -s.net });
   return rows;
 }
@@ -451,8 +462,11 @@ function invoiceValues(b: Booking, vehicle: Vehicle | undefined): Record<string,
     bookingDate: dNice(b.createdAt),
     confirmTotal: m2(p.bill),
     confirmReceived: m2(p.paid),
-    confirmBalance: m2(p.due),
-    depositStatus: b.depositType === 'cash' && (b.depositAmount ?? 0) > 0 ? `LKR ${m2(b.depositAmount ?? 0)} — received`
+    confirmBalance: m2(dueAtPickup(b, vehicle)),   // everything to collect at pickup: the bill still due (not what goes on the final bill) + the deposit not received yet
+    depositDue: m2(depositDue(b)),
+    totalDueAtHandover: m2(dueAtPickup(b, vehicle)),
+    depositStatus: depositDue(b) > 0 ? ((b.depositAmount ?? 0) > 0 ? `LKR ${m2(b.depositAmount ?? 0)} received · LKR ${m2(depositDue(b))} due at pickup` : `LKR ${m2(depositDue(b))} — due at pickup`)
+      : b.depositType === 'cash' && (b.depositAmount ?? 0) > 0 ? `LKR ${m2(b.depositAmount ?? 0)} — received`
       : b.depositType && b.depositType !== 'cash' ? `${b.depositAssetDescription || b.depositType} — held` : 'To be paid at pickup',
     balanceLabel: s.overpaid > 0 ? 'Overpayment To Be Returned' : 'Amount Payable (Excl. Deposit)',
     balanceAmount: m2(s.overpaid > 0 ? s.overpaid : s.payable),
@@ -461,7 +475,9 @@ function invoiceValues(b: Booking, vehicle: Vehicle | undefined): Record<string,
     amountReceivable: m2(Math.max(0, -s.net)),   // the overpayment + the deposit, when that is more than what is owed
     afterDepositLabel: s.net >= 0 ? 'Payable After Security Deposit' : 'Deposit Balance Receivable',
     afterDepositAmount: m2(Math.abs(s.net)),
-    rentalTable: JSON.stringify({ rows: rentalRows(b) }),
+    // the charges on the bill go with it: printed in this table when the design has no charges table of its own
+    rentalTable: JSON.stringify({ rows: rentalRows(b), charges: p.lines.filter((l) => l.group !== 'rent' && l.amount !== 0)
+      .map((l) => ({ desc: l.detail ? `${l.label} (${l.detail.split(' · ')[0]})` : l.label, amount: l.amount })) }),
     chargesTable: JSON.stringify({ rows: charged }),
     summaryTable: JSON.stringify({ rows: summaryRows(b, vehicle) }),
   };
@@ -569,6 +585,24 @@ const cache: Partial<Record<DocKind, Promise<AgreementTemplate | null> | null>> 
 
 const band = (b: unknown): b is TplBand => !!b && typeof (b as TplBand).src === 'string' && !!(b as TplBand).src && (b as TplBand).h > 0;
 
+/** The booking confirmation's payment lines (the ready-made design): the security deposit comes before
+ *  "Balance Due At Pickup", which is the total to collect at pickup (deposit included). A design saved with the
+ *  balance line first gets the two lines swapped — each line is its band and the texts on it. */
+export function depositBeforeBalance(elements: TplElement[]): TplElement[] {
+  const label = (t: string) => elements.find((e) => e.kind === 'text' && (e.text ?? '').trim().toLowerCase() === t);
+  const bal = label('balance due at pickup'), dep = label('security deposit');
+  if (!bal || !dep || bal.page !== dep.page || bal.zone || dep.zone) return elements;
+  const d = dep.y - bal.y;
+  if (d <= 0 || d > 15) return elements;                     // already in order, or not two lines one under the other
+  const rowOf = (lab: TplElement) => {
+    const top = lab.y - 2, bottom = lab.y + Math.max(lab.h, 5) + 1;
+    return new Set(elements.filter((e) => e.page === lab.page && !e.zone && e.y >= top && e.y + e.h <= bottom + 1 && e.x + e.w > lab.x - 6).map((e) => e.id));
+  };
+  const balRow = rowOf(bal), depRow = rowOf(dep);
+  if ([...balRow].some((id) => depRow.has(id))) return elements;
+  return elements.map((e) => (balRow.has(e.id) ? { ...e, y: e.y + d } : depRow.has(e.id) ? { ...e, y: e.y - d } : e));
+}
+
 function clean(raw: unknown): AgreementTemplate | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as AgreementTemplate & { header?: TplBand; footer?: TplBand };
@@ -580,7 +614,7 @@ function clean(raw: unknown): AgreementTemplate | null {
     return { id: `${z}-picture`, page: 0, kind: 'image', zone: z, src: b.src, x: b.x ?? 0, y: b.y ?? (z === 'header' ? 0 : page.h - b.h), w: b.w ?? page.w, h: b.h };
   });
   return {
-    pages: r.pages.filter((p) => p && typeof p.src === 'string'), elements: [...old, ...r.elements.filter((e) => e && e.id)],
+    pages: r.pages.filter((p) => p && typeof p.src === 'string'), elements: depositBeforeBalance([...old, ...r.elements.filter((e) => e && e.id)]),
     terms: r.terms && typeof r.terms === 'object' ? r.terms : undefined, updatedAt: r.updatedAt, updatedBy: r.updatedBy,
     ...(typeof r.name === 'string' && r.name ? { name: r.name } : {}),
   };
@@ -814,8 +848,12 @@ export const TABLE_DEFAULTS: Record<'rentalTable' | 'chargesTable', Partial<TplE
 /** An invoice table — the rental days, or the other charges & deductions — from the booking's rows */
 export function invoiceTableHtml(el: TplElement, raw?: string): string {
   const kind = el.kind === 'chargesTable' ? 'chargesTable' : 'rentalTable';
-  let rows: unknown;
-  try { rows = JSON.parse(raw || '').rows; } catch { return ''; }
+  let rows: unknown, extra: { desc: string; amount: number }[] = [];
+  try {
+    const j = JSON.parse(raw || '');
+    rows = j.rows;
+    if (j.showCharges && Array.isArray(j.charges)) extra = j.charges;
+  } catch { return ''; }
   if (!Array.isArray(rows)) return '';
   const def = TABLE_DEFAULTS[kind];
   const c = hexOr(el.color, '#111111');
@@ -834,7 +872,9 @@ export function invoiceTableHtml(el: TplElement, raw?: string): string {
   let body: string;
   if (kind === 'rentalTable') {
     body = (rows as RentalRow[]).map((r) =>
-      `<tr>${[esc(r.desc || el.text || def.text!), esc(r.qty), `${m2(r.rate)}${r.unit ? ` / ${r.unit}` : ''}`, m2(r.amount)].map(td).join('')}</tr>`).join('');
+      `<tr>${[esc(r.desc || el.text || def.text!), esc(r.qty), `${m2(r.rate)}${r.unit ? ` / ${r.unit}` : ''}`, m2(r.amount)].map(td).join('')}</tr>`).join('')
+      // the other charges on the bill (delivery, extra km…) and discounts, when the design has no charges table
+      + extra.map((r) => `<tr>${[esc(r.desc), '', '', amt(r.amount)].map(td).join('')}</tr>`).join('');
   } else {
     const list = (rows as ChargeRow[]).filter((r) => (r.part !== 'deposit' || el.showDeposit !== false) && (r.part !== 'paid' || el.showPayments !== false));
     body = list.length
@@ -924,19 +964,32 @@ function elementHtml(el: TplElement, values: Record<string, string>): string {
 
 /**
  * Prints a booking's agreement: the designed agreement when one is set up, otherwise the built-in one.
- * The window opens straight away (inside the click) so the browser doesn't block it.
+ * When the design has the company's "Authorized by" signature, whoever prints is asked whose signature goes on it
+ * (that click also lets the window open without the browser blocking it).
  */
-export function printBookingAgreement(b: Booking, vehicle: Vehicle | undefined, extra: { owner?: Owner; driverName?: string; staff: string }) {
+export async function printBookingAgreement(b: Booking, vehicle: Vehicle | undefined, extra: { owner?: Owner; driverName?: string; staff: string }) {
+  const t = await loadAgreementTemplate().catch(() => null);
+  let sig: StaffSignature | null = null;
+  if (needsCompanySignature(t)) {
+    const who = await askSignatory('this rental agreement');
+    if (who === undefined) return false;
+    sig = who;
+  }
   const w = window.open('', '_blank', 'width=900,height=1100');
-  if (!w) return;
-  w.document.write('<p style="font-family:Arial,sans-serif;padding:24px;color:#555">Preparing the agreement…</p>');
-  loadAgreementTemplate().catch(() => null).then((t) => {
-    const html = t && t.pages.length
-      ? agreementHtml(t, applyTerms(agreementValues(b, vehicle, extra), t.terms), `Rental agreement ${bookingNo(b)}`)
-      : rentalAgreementHtml(b, vehicle, extra.staff);
-    w.document.open(); w.document.write(html); w.document.close();
-  });
+  if (!w) {
+    void import('../store/useToast').then(({ toast }) => toast.error('Agreement not opened', 'Allow pop-ups for this site and try again.'));
+    return false;
+  }
+  const html = t && t.pages.length
+    ? agreementHtml(t, { ...applyTerms(agreementValues(b, vehicle, extra), t.terms), ...signatureValues(sig) }, `Rental agreement ${bookingNo(b)}`)
+    : rentalAgreementHtml(b, vehicle, extra.staff);
+  w.document.open(); w.document.write(html); w.document.close();
+  return true;
 }
+
+/** a design with a place for the company's signature (or the name of whoever signs for it) */
+export const needsCompanySignature = (t: Pick<AgreementTemplate, 'pages' | 'elements'> | null | undefined) =>
+  !!t?.pages.length && t.elements.some((e) => (e.kind === 'signature' && e.field === 'company') || (e.text ?? '').includes('{{signedBy}}'));
 
 /** The whole filled agreement as a printable HTML document */
 /**
@@ -1001,7 +1054,11 @@ const FLOW_SCRIPT = `
   });
 })();`;
 
-export function agreementHtml(t: AgreementTemplate, values: Record<string, string>, title: string): string {
+export function agreementHtml(t: AgreementTemplate, values0: Record<string, string>, title: string): string {
+  // no charges table in this design: the rent table lists the charges too (else the table wouldn't add up to the total)
+  const values = t.elements.some((e) => e.kind === 'chargesTable') || !values0.rentalTable ? values0 : (() => {
+    try { return { ...values0, rentalTable: JSON.stringify({ ...JSON.parse(values0.rentalTable), showCharges: true }) }; } catch { return values0; }
+  })();
   // the header and footer: on every page (also the pages a long table adds) — class "hf"
   const bands = t.elements.filter((e) => e.zone).map((e) => elementHtml(e, values).replace('class="el', 'class="hf el')).join('');
   const pages = t.pages.map((p, i) => {

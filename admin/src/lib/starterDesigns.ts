@@ -76,8 +76,8 @@ export function starterDesign(kind: StarterKind, base: AgreementTemplate | null)
     };
     line(0, 'Total Rental Charges', 'LKR {{confirmTotal}}', 'grey');
     line(1, 'Less: Advance Received', 'LKR ({{confirmReceived}})');
-    line(2, 'Balance Due At Pickup', 'LKR {{confirmBalance}}', 'accent');
-    line(3, 'Security Deposit', '{{depositStatus}}');
+    line(2, 'Security Deposit', '{{depositStatus}}');
+    line(3, 'Balance Due At Pickup', 'LKR {{confirmBalance}}', 'accent');   // everything to collect at pickup (deposit due included)
     y += 4 * 8 + 6;
 
     // what the customer brings, and what this is (not the final bill)

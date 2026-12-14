@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BadgeCheck, CalendarCheck, Eye, FileCheck2, FileSignature, HandCoins, ReceiptText, Undo2, Wallet, type LucideIcon } from 'lucide-react';
+import { BadgeCheck, CalendarCheck, Eye, FileCheck2, FileSignature, FileText, HandCoins, ReceiptText, Undo2, Wallet, type LucideIcon } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { loadDesignLibrary, loadInvoiceUses, templateIdFor, type InvoiceCase, type InvoiceUses, type SavedDesign } from '../../lib/agreementTemplate';
 import { previewReceipt, type ReceiptKind } from '../../lib/paymentReceipts';
@@ -63,7 +63,7 @@ export default function DocumentsSection() {
       : <span className="text-navy-500">Prints with the invoice in use</span>;
   };
 
-  const show = can('canAgreementDesign') || can('canAgreementWording') || invoices;
+  const show = can('canAgreementDesign') || can('canAgreementWording') || can('canAgreementDocs') || invoices;
   if (!show) return null;
 
   return (
@@ -71,13 +71,19 @@ export default function DocumentsSection() {
       <p className="text-xs font-semibold text-navy-400 uppercase tracking-wider mb-1">Documents</p>
       <p className="text-xs text-navy-400 mb-3">Everything the customer receives — open one to change how it looks.</p>
 
-      {(can('canAgreementDesign') || can('canAgreementWording')) && <>
+      {(can('canAgreementDesign') || can('canAgreementWording') || can('canAgreementDocs')) && <>
         <p className="text-[11px] font-semibold text-navy-500 mb-2">Agreements</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-5">
           {can('canAgreementDesign') && (
             <Link to="/agreement-design" className={card}>
               <Tile icon={FileSignature} color="bg-red-600" title="Rental agreement (printed)"
                     text="Your agreement PDF with the booking's fields placed on it — Print agreement fills it in for each booking." />
+            </Link>
+          )}
+          {can('canAgreementDocs') && (
+            <Link to="/agreement-documents" className={card}>
+              <Tile icon={FileText} color="bg-blue-600" title="Agreement documents (Word)"
+                    text="The vehicle owner, driver and renter agreements — edit them like a Word document, print them, or download them for Word." />
             </Link>
           )}
           {can('canAgreementWording') && (

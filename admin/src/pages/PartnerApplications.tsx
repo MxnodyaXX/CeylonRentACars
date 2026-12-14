@@ -11,6 +11,8 @@ import {
 import { printPartnerAgreement } from '../lib/printPartnerAgreement';
 import { flagged, missingForApproval, type Missing } from '../lib/partnerVerification';
 import OwnerCall from '../components/partners/OwnerCall';
+import FirstCall from '../components/partners/FirstCall';
+import { firstCallOk, missingDocs, priceConfirm, stageOf, type PartnerStage } from '../lib/partnerFirstCall';
 import type { InspectionMethod, PartnerApplication, PartnerAppStatus, PartnerInspection } from '../types';
 import { showCopy } from '../lib/dialog';
 
@@ -21,12 +23,18 @@ const TONE: Record<PartnerAppStatus, string> = {
   Pending: 'bg-blue-50 text-blue-700', 'Under review': 'bg-violet-50 text-violet-700', 'Needs info': 'bg-amber-50 text-amber-700',
   Approved: 'bg-emerald-50 text-emerald-700', Rejected: 'bg-red-50 text-red-700', Withdrawn: 'bg-navy-50 text-navy-500',
 };
-const TABS: { id: string; label: string; match: PartnerAppStatus[] }[] = [
-  { id: 'open', label: 'To review', match: ['Pending', 'Under review'] },
-  { id: 'info', label: 'Waiting for applicant', match: ['Needs info'] },
-  { id: 'approved', label: 'Approved', match: ['Approved'] },
-  { id: 'closed', label: 'Declined', match: ['Rejected', 'Withdrawn'] },
+// the flow: first call (marketing) → consultation + documents (team) → review and approval (admin)
+const TABS: { id: PartnerStage; label: string; empty: string }[] = [
+  { id: 'call', label: '1 · First call', empty: 'No new applications to call. The form is at ceylonrentacars.com/list-your-vehicle.' },
+  { id: 'consult', label: '2 · Consultation', empty: 'Nothing waiting for the consultation — it comes here after the first call gives the OK.' },
+  { id: 'info', label: 'Waiting for owner', empty: 'No one to wait for.' },
+  { id: 'review', label: '3 · Review & approve', empty: 'Nothing to review yet.' },
+  { id: 'approved', label: 'Approved', empty: 'Nothing here.' },
+  { id: 'closed', label: 'Declined', empty: 'Nothing here.' },
 ];
+const STAGE_NOTE: Record<PartnerStage, string> = {
+  call: 'first call', consult: 'consultation', info: 'waiting for the owner', review: 'review', approved: 'approved', closed: 'closed',
+};
 const METHODS: InspectionMethod[] = ['Physical', 'Video call', 'Photos & documents', 'Other'];
 
 const rs = (n?: number) => (n ? `Rs ${Math.round(n).toLocaleString('en-LK')}` : '—');
@@ -93,6 +101,12 @@ function Docs({ docs, onAdd, busy }: { docs: PartnerApplication['documents']; on
 
 function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange: (a: PartnerApplication) => void; onClose: () => void }) {
   const by = useAuthStore((s) => s.currentUser?.name ?? 'Admin');
+  // the team: the first call and / or the consultation (Permissions → Vehicle owner applications); deciding stays with the admin
+  const isAdmin = useAuthStore((s) => s.isAdmin());
+  const can = useAuthStore((s) => s.can);
+  const mayFirst = isAdmin || can('canPartnerFirstCall');
+  const mayConsult = isAdmin || can('canPartnerConsult');
+  const [firstOpen, setFirstOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState(app.reviewNotes ?? '');
   const [insp, setInsp] = useState<PartnerInspection>(app.inspection ?? { method: 'Physical', status: 'Planned' });
@@ -100,8 +114,8 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
   const [ask, setAsk] = useState('');
   const [reason, setReason] = useState('');
   const [notify, setNotify] = useState(true);
-  const [daily, setDaily] = useState(String(app.agreedDaily ?? app.askingDaily ?? ''));
-  const [monthly, setMonthly] = useState(String(app.agreedMonthly ?? app.askingMonthly ?? ''));
+  const [daily, setDaily] = useState(String(app.agreedDaily ?? app.firstCall?.agreedDaily ?? (Number(app.verification?.answers.lowestPrice?.value) || app.askingDaily) ?? ''));
+  const [monthly, setMonthly] = useState(String(app.agreedMonthly ?? app.firstCall?.agreedMonthly ?? (Number(app.verification?.answers.lowestMonthly?.value) || app.askingMonthly) ?? ''));
   const [commission, setCommission] = useState(String(app.commissionRate ?? ''));
   const [createLogin, setCreateLogin] = useState(true);
   const [result, setResult] = useState<ApproveResult | null>(null);
@@ -111,6 +125,10 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
   const blockers = missing.filter((m) => m.critical);
   const flags = flagged(app.verification);
   const open = !['Approved', 'Rejected', 'Withdrawn'].includes(app.status);
+  const okGiven = firstCallOk(app);
+  const fc = app.firstCall;
+  const files = open && mayConsult;      // may add the photos / documents the owner sent
+  const inspOpen = open && isAdmin;
 
   const run = async (fn: () => Promise<PartnerApplication>, done: string) => {
     setBusy(true);
@@ -123,6 +141,9 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
   const saveInspection = () => run(() => updateApplication(app, { inspection: { ...insp, by }, ...(app.status === 'Pending' ? { status: 'Under review' as const } : {}) }, by,
     `Inspection ${insp.status === 'Done' ? `done (${insp.method}${insp.result ? `: ${insp.result}` : ''})` : `planned (${insp.method}${insp.date ? `, ${insp.date}` : ''})`}${insp.notes ? ` — ${insp.notes}` : ''}`), 'Inspection saved');
   const startReview = () => run(() => updateApplication(app, { status: 'Under review' }, by, 'Review started'), 'Marked under review');
+  // the owner sent the files on WhatsApp instead of the website
+  const filesIn = () => run(() => updateApplication(app, { status: 'Under review', info_request: null }, by,
+    `Files received from the owner${missingDocs(app).length ? ` — still missing: ${missingDocs(app).join('; ')}` : ''}`), 'Back to review');
   const askInfo = () => {
     if (ask.trim().length < 3) return toast.error('Say what you need from the applicant');
     run(async () => {
@@ -142,6 +163,7 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
   const approve = async () => {
     const d = Number(daily), m = Number(monthly) || undefined, c = Number(commission);
     if (!(d > 0)) return toast.error('Enter the agreed price per day');
+    if (!(m && m > 0)) return toast.error('Enter the agreed price per month');
     if (commission.trim() === '' || !(c >= 0 && c <= 100)) return toast.error('Enter the commission % (0–100)');
     setBusy(true);
     try {
@@ -173,7 +195,8 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
     finally { setUploading(false); }
   };
   const jump = (m: Missing) => {
-    if (m.where === 'call') setCallOpen(true);
+    if (m.where === 'firstcall') setFirstOpen(true);
+    else if (m.where === 'call') setCallOpen(true);
     else document.getElementById(`pa-${m.where === 'photos' ? 'docs' : m.where}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
   const copyPhone = async () => {
@@ -213,23 +236,58 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
           </div>
         )}
 
-        {/* the owner check call */}
+        {/* 1 · the marketing first call */}
+        {(open || fc) && (
+          <section className={`card !p-4 flex flex-wrap items-center gap-3 ${fc?.decision === 'Not interested' ? '!border-red-200' : okGiven ? '!border-emerald-200' : '!border-brand-200'}`}>
+            <span className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${okGiven ? 'bg-emerald-50 text-emerald-600' : 'bg-brand-50 text-brand-500'}`}><Phone size={18} /></span>
+            <div className="min-w-0 flex-1">
+              <p className="section-title">1 · First call</p>
+              <p className="text-xs text-navy-500">
+                {fc?.decision ? <>{fc.decision === 'Interested' ? 'OK given' : 'Not interested'} · {fc.decidedAt && when(fc.decidedAt)} · {fc.decidedBy}{fc.handTo ? <> · for <b>{fc.handTo}</b></> : ''}</>
+                  : fc?.calls.length ? <>{fc.calls.length} call{fc.calls.length === 1 ? '' : 's'}, last: {fc.calls[fc.calls.length - 1].result.toLowerCase()}{fc.calls[fc.calls.length - 1].callBackOn ? ` — call back ${fc.calls[fc.calls.length - 1].callBackOn}` : ''}</>
+                  : okGiven ? <>Not used — this application was started before the first call step.</>
+                  : <>Call the owner on <b>{localPhone(app.phone)}</b>, explain how we work and note how they responded.</>}
+              </p>
+              {fc?.response && <p className="text-sm text-navy-700 mt-1">“{fc.response}”</p>}
+              {fc?.agreedDaily && <p className="text-sm text-navy-700 mt-0.5">Price agreed: <b>{rs(fc.agreedDaily)} a day</b> · <b>{rs(fc.agreedMonthly)} a month</b>
+                {priceConfirm(app) === 'yes' && <span className="text-emerald-700"> · confirmed by the owner</span>}</p>}
+              {priceConfirm(app) === 'no' && <p className="text-sm font-semibold text-red-700 mt-1">The owner did not agree to this price on the consultation{app.verification?.answers.priceAgreed?.details ? `: “${app.verification.answers.priceAgreed.details}”` : ''} — agree it again.</p>}
+            </div>
+            {(fc?.decision || (open && mayFirst && !okGiven)) && (
+              <button type="button" className={fc?.decision && !(priceConfirm(app) === 'no' && mayFirst) ? 'btn-secondary text-sm' : 'btn-primary text-sm flex items-center gap-1.5'} onClick={() => setFirstOpen(true)}>
+                {priceConfirm(app) === 'no' && mayFirst ? 'Agree the price again' : fc?.decision ? 'View' : fc?.calls.length ? <><PhoneCall size={14} /> Call again</> : <><PhoneCall size={14} /> Start</>}
+              </button>
+            )}
+          </section>
+        )}
+
+        {/* 2 · the consultation (the owner check call) */}
         {(open || v) && (
           <section className={`card !p-4 flex flex-wrap items-center gap-3 ${v?.finishedAt ? (v.verdict?.startsWith('Not') ? '!border-red-200' : flags.length ? '!border-amber-200' : '!border-emerald-200') : '!border-brand-200'}`}>
             <span className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${v?.finishedAt ? 'bg-emerald-50 text-emerald-600' : 'bg-brand-50 text-brand-500'}`}><PhoneCall size={18} /></span>
             <div className="min-w-0 flex-1">
-              <p className="section-title">Owner check call</p>
+              <p className="section-title">2 · Consultation</p>
               <p className="text-xs text-navy-500">
                 {v?.finishedAt ? <>{v.verdict} · {when(v.finishedAt)} · {v.finishedBy}{flags.length > 0 && <span className="text-red-600 font-semibold"> · <Flag size={11} className="inline" /> {flags.length} warning sign{flags.length === 1 ? '' : 's'}</span>}</>
                   : v?.startedAt ? <>Started {when(v.startedAt)} by {v.startedBy} — not finished</>
                   : v?.attempts.length ? <>{v.attempts.length} call attempt{v.attempts.length === 1 ? '' : 's'}, last: {v.attempts[v.attempts.length - 1].result.toLowerCase()}</>
-                  : <>Call the owner and go through the questions before approving — we become responsible for the car and our customers.</>}
+                  : !okGiven ? <>Opens after the first call gives the OK.</>
+                  : <>{fc?.handTo ? <><b>For {fc.handTo}:</b> c</> : 'C'}all the owner, check their details and go through the questions one by one — we become responsible for the car and our customers.</>}
               </p>
               {v?.summary && <p className="text-sm text-navy-700 mt-1">“{v.summary}”</p>}
             </div>
-            <button type="button" className={v?.finishedAt ? 'btn-secondary text-sm' : 'btn-primary text-sm flex items-center gap-1.5'} onClick={() => setCallOpen(true)}>
-              {v?.finishedAt ? 'View answers' : v?.startedAt ? 'Continue the call' : <><PhoneCall size={14} /> Start</>}
-            </button>
+            {(v?.finishedAt || (okGiven && mayConsult)) && (
+              <button type="button" className={v?.finishedAt ? 'btn-secondary text-sm' : 'btn-primary text-sm flex items-center gap-1.5'} onClick={() => setCallOpen(true)}>
+                {v?.finishedAt ? 'View answers' : v?.startedAt ? 'Continue' : <><PhoneCall size={14} /> Start</>}
+              </button>
+            )}
+            {v?.finishedAt && open && mayConsult && !v.verdict?.startsWith('Not') && (
+              <p className="basis-full text-xs text-navy-500 flex items-center gap-1.5">
+                <MessageCircle size={12} className="text-emerald-600" />
+                {v.docsRequest ? <>Documents asked on WhatsApp {when(v.docsRequest.at)} · {v.docsRequest.by}</> : <>Documents not asked yet —</>}
+                <button type="button" className="font-semibold text-brand-600 hover:underline" onClick={() => setCallOpen(true)}>{v.docsRequest ? 'ask again' : 'ask on WhatsApp'}</button>
+              </p>
+            )}
           </section>
         )}
 
@@ -266,9 +324,9 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
 
           <section className="card !p-4 space-y-3">
             <p className="section-title">Photos</p>
-            <Photos paths={app.photos} onAdd={open ? addPhotos : undefined} busy={uploading} />
-            <p className="section-title pt-1" id="pa-docs">Documents {open && <span className="text-xs font-normal text-navy-400">— got one on WhatsApp? Click it to upload</span>}</p>
-            <Docs docs={app.documents} onAdd={open ? addDoc : undefined} busy={uploading} />
+            <Photos paths={app.photos} onAdd={files ? addPhotos : undefined} busy={uploading} />
+            <p className="section-title pt-1" id="pa-docs">Documents {files && <span className="text-xs font-normal text-navy-400">— got one on WhatsApp? Click it to upload</span>}</p>
+            <Docs docs={app.documents} onAdd={files ? addDoc : undefined} busy={uploading} />
             <p className="section-title pt-1">Signed agreement</p>
             <div className="flex items-center gap-3">
               {app.agreement?.signature && <img src={app.agreement.signature} alt="Signature" className="h-14 rounded-lg border border-navy-100 bg-white px-2" />}
@@ -282,19 +340,19 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
             <p className="section-title flex items-center gap-1.5" id="pa-inspection"><ClipboardCheck size={16} /> Inspection</p>
             <div className="grid grid-cols-2 gap-2">
               <label className="text-xs text-navy-500">Method
-                <select className="input mt-1" value={insp.method} onChange={(e) => setInsp({ ...insp, method: e.target.value as InspectionMethod })} disabled={!open}>
+                <select className="input mt-1" value={insp.method} onChange={(e) => setInsp({ ...insp, method: e.target.value as InspectionMethod })} disabled={!inspOpen}>
                   {METHODS.map((m) => <option key={m}>{m}</option>)}</select></label>
               <label className="text-xs text-navy-500">Date
-                <input type="date" className="input mt-1" value={insp.date ?? ''} onChange={(e) => setInsp({ ...insp, date: e.target.value || undefined })} disabled={!open} /></label>
+                <input type="date" className="input mt-1" value={insp.date ?? ''} onChange={(e) => setInsp({ ...insp, date: e.target.value || undefined })} disabled={!inspOpen} /></label>
               <label className="text-xs text-navy-500">Stage
-                <select className="input mt-1" value={insp.status} onChange={(e) => setInsp({ ...insp, status: e.target.value as PartnerInspection['status'] })} disabled={!open}>
+                <select className="input mt-1" value={insp.status} onChange={(e) => setInsp({ ...insp, status: e.target.value as PartnerInspection['status'] })} disabled={!inspOpen}>
                   <option>Planned</option><option>Done</option></select></label>
               <label className="text-xs text-navy-500">Result
-                <select className="input mt-1" value={insp.result ?? ''} onChange={(e) => setInsp({ ...insp, result: (e.target.value || undefined) as PartnerInspection['result'] })} disabled={!open || insp.status !== 'Done'}>
+                <select className="input mt-1" value={insp.result ?? ''} onChange={(e) => setInsp({ ...insp, result: (e.target.value || undefined) as PartnerInspection['result'] })} disabled={!inspOpen || insp.status !== 'Done'}>
                   <option value="">—</option><option>Passed</option><option>Needs work</option><option>Failed</option></select></label>
             </div>
-            <textarea className="input min-h-[60px]" value={insp.notes ?? ''} onChange={(e) => setInsp({ ...insp, notes: e.target.value })} disabled={!open} placeholder="What was checked, condition, anything to fix" />
-            {open && <button type="button" className="btn-secondary !py-1.5 text-xs" disabled={busy} onClick={saveInspection}>Save inspection</button>}
+            <textarea className="input min-h-[60px]" value={insp.notes ?? ''} onChange={(e) => setInsp({ ...insp, notes: e.target.value })} disabled={!inspOpen} placeholder="What was checked, condition, anything to fix" />
+            {inspOpen && <button type="button" className="btn-secondary !py-1.5 text-xs" disabled={busy} onClick={saveInspection}>Save inspection</button>}
           </section>
           <section className="card !p-4 space-y-2">
             <p className="section-title">Review notes <span className="text-xs font-normal text-navy-400">(staff only — price talks, calls…)</span></p>
@@ -303,7 +361,17 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
           </section>
         </div>
 
-        {open && (
+        {app.status === 'Needs info' && mayConsult && (
+          <section className="card !p-4 flex flex-wrap items-center gap-3 !border-amber-200">
+            <div className="min-w-0 flex-1 text-sm text-navy-700">
+              <p className="font-semibold">Waiting for the owner</p>
+              <p className="text-xs text-navy-500">{app.infoRequest} — when they send it on WhatsApp, upload it above, then move it back.</p>
+            </div>
+            <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={filesIn}>Files received — back to review</button>
+          </section>
+        )}
+
+        {open && isAdmin && (
           <section className="card !p-4 space-y-3">
             <div className="flex flex-wrap gap-2">
               {app.status === 'Pending' && <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={startReview}>Start review</button>}
@@ -331,7 +399,7 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
               <div className="space-y-3">
                 <div className="grid sm:grid-cols-3 gap-3">
                   <label className="text-xs text-navy-500">Agreed price per day (Rs) *<input className="input mt-1" inputMode="numeric" value={daily} onChange={(e) => setDaily(e.target.value.replace(/\D/g, ''))} /></label>
-                  <label className="text-xs text-navy-500">Agreed price per month (Rs)<input className="input mt-1" inputMode="numeric" value={monthly} onChange={(e) => setMonthly(e.target.value.replace(/\D/g, ''))} /></label>
+                  <label className="text-xs text-navy-500">Agreed price per month (Rs) *<input className="input mt-1" inputMode="numeric" value={monthly} onChange={(e) => setMonthly(e.target.value.replace(/\D/g, ''))} /></label>
                   <label className="text-xs text-navy-500">Commission (%) *<input className="input mt-1" inputMode="decimal" value={commission} onChange={(e) => setCommission(e.target.value.replace(/[^\d.]/g, ''))} /></label>
                 </div>
                 <label className="flex items-center gap-2 text-sm text-navy-700"><input type="checkbox" checked={createLogin} onChange={(e) => setCreateLogin(e.target.checked)} /> Create their owner login (new owners only)</label>
@@ -355,6 +423,7 @@ function Detail({ app, onChange, onClose }: { app: PartnerApplication; onChange:
     </Modal>
     {/* outside the application window: inside it, the window's opening animation would trap the call window */}
     {callOpen && <OwnerCall app={app} by={by} onChange={onChange} onClose={() => setCallOpen(false)} />}
+    {firstOpen && <FirstCall app={app} by={by} onChange={onChange} onClose={() => setFirstOpen(false)} />}
     </>
   );
 }
@@ -363,12 +432,22 @@ export default function PartnerApplications() {
   const [apps, setApps] = useState<PartnerApplication[]>([]);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
-  const [tab, setTab] = useState('open');
-  const [openId, setOpenId] = useState<string | null>(null);
+  // the team starts on their own step
+  const [tab, setTab] = useState<PartnerStage>(() => {
+    const { isAdmin, can } = useAuthStore.getState();
+    return isAdmin() || can('canPartnerFirstCall') ? 'call' : 'consult';
+  });
+  // ?open=PA-… (coming back from the consultation page) opens that application
+  const [openId, setOpenId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('open'));
 
   const load = async () => {
     setLoading(true);
-    try { setApps(await loadApplications()); setMissing(false); }
+    try {
+      const list = await loadApplications();
+      setApps(list); setMissing(false);
+      // nothing on this step: open the first step that has work
+      setTab((t) => (list.some((x) => stageOf(x) === t) ? t : (['call', 'consult', 'info', 'review'] as PartnerStage[]).find((id) => list.some((x) => stageOf(x) === id)) ?? t));
+    }
     catch (e) {
       const msg = (e as Error).message;
       if (/partner_applications/.test(msg)) setMissing(true); else toast.error('Could not load applications', msg);
@@ -376,8 +455,8 @@ export default function PartnerApplications() {
   };
   useEffect(() => { load(); }, []);
 
-  const counts = useMemo(() => Object.fromEntries(TABS.map((t) => [t.id, apps.filter((a) => t.match.includes(a.status)).length])), [apps]);
-  const list = apps.filter((a) => TABS.find((t) => t.id === tab)!.match.includes(a.status));
+  const counts = useMemo(() => Object.fromEntries(TABS.map((t) => [t.id, apps.filter((a) => stageOf(a) === t.id).length])), [apps]);
+  const list = apps.filter((a) => stageOf(a) === tab);
   const current = apps.find((a) => a.id === openId);
 
   return (
@@ -403,7 +482,7 @@ export default function PartnerApplications() {
 
       {loading ? <div className="card text-sm text-navy-400">Loading applications…</div> : list.length === 0 ? (
         <div className="card text-center py-10 text-sm text-navy-400 flex flex-col items-center gap-2"><Inbox size={22} />
-          {tab === 'open' ? 'No applications to review. The form is at ceylonrentacars.com/list-your-vehicle.' : 'Nothing here.'}</div>
+          {TABS.find((t) => t.id === tab)!.empty}</div>
       ) : (
         <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3">
           {list.map((a) => (
@@ -416,7 +495,10 @@ export default function PartnerApplications() {
                 <Badge status={a.status} />
               </div>
               <p className="text-sm text-navy-700">Asks {asked(a)}</p>
-              <p className="text-xs text-navy-400 mt-auto">{a.id} · {when(a.createdAt)}{a.inspection ? ` · inspection ${a.inspection.status.toLowerCase()}` : ''}{a.applicantReply && a.status === 'Pending' ? ' · replied' : ''}</p>
+              {a.firstCall?.handTo && stageOf(a) === 'consult' && <p className="text-xs text-navy-500">For <b>{a.firstCall.handTo}</b>{a.verification?.finishedAt ? ' · ask for the documents' : ''}</p>}
+              {priceConfirm(a) === 'no' && <p className="text-xs font-semibold text-red-700">Owner did not agree to the price — call again</p>}
+              {stageOf(a) === 'call' && priceConfirm(a) !== 'no' && a.firstCall?.calls.length ? <p className="text-xs text-navy-500">Last call: {a.firstCall.calls[a.firstCall.calls.length - 1].result.toLowerCase()}{a.firstCall.calls[a.firstCall.calls.length - 1].callBackOn ? ` — call back ${a.firstCall.calls[a.firstCall.calls.length - 1].callBackOn}` : ''}</p> : null}
+              <p className="text-xs text-navy-400 mt-auto">{a.id} · {when(a.createdAt)} · {STAGE_NOTE[stageOf(a)]}{a.inspection ? ` · inspection ${a.inspection.status.toLowerCase()}` : ''}{a.applicantReply && a.status === 'Pending' ? ' · replied' : ''}</p>
             </button>
           ))}
         </div>

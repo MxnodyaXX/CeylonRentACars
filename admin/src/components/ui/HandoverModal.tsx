@@ -22,6 +22,7 @@ import { METER_LABEL, kmWithMeter, meterOf } from '../../lib/tripKm';
 import type { BdSwap } from '../../lib/breakdowns';
 import type { ReactNode } from 'react';
 import { askConfirm } from '../../lib/dialog';
+import { carNow, pendingStartCar } from '../../lib/exchange';
 import { TRIP_LABEL, driverJobs, driverPayOf, isDriverCharge } from '../../lib/driverFees';
 import { Link } from 'react-router-dom';
 
@@ -117,11 +118,14 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   // and Finance completes the bill from the booking's Payments tab. Admins and owners: unchanged.
   const canPay = useAuthStore((s) => s.currentUser?.role !== 'staff' || s.can('canTakePayments'));
   const vehicle = vehicles.find((v) => v.id === b.vehicleId);
+  // a booking that starts with another car: that car is the one handed over (the booked car comes later)
+  const startPlan = kind === 'pickup' ? pendingStartCar(b) : undefined;
+  const handCar = startPlan ? vehicles.find((v) => v.id === carNow(b)) : vehicle;
   const pickup = b.checklists?.pickup;
   const isoToLocal = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const [at, setAt] = useState(ret0?.at ? isoToLocal(ret0.at) : localNow());
   const [location, setLocation] = useState((kind === 'pickup' ? b.pickupLocation : b.dropLocation) ?? '');
-  const [odometer, setOdometer] = useState<number | ''>(ret0?.odometer ?? (step === 'return' ? '' : vehicle?.mileage ?? ''));
+  const [odometer, setOdometer] = useState<number | ''>(ret0?.odometer ?? (step === 'return' ? '' : handCar?.mileage ?? ''));
   // the meter it was read from: the odometer, or a trip meter (Trip A/B) — a return reading defaults to the pickup's
   const [odoMeter, setOdoMeter] = useState<KmMeter>(ret0 ? meterOf(ret0.meter) : step === 'return' ? meterOf(pickup?.meter) : 'odo');
   const [fuel, setFuel] = useState<string>(ret0?.fuel && ret0.fuel !== '—' ? ret0.fuel : step === 'return' ? '' : 'Full');
@@ -596,9 +600,14 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
     <Modal open onClose={onClose} title={kind === 'pickup' ? 'Hand over vehicle — start rental' : recover ? 'Recover vehicle — company takes it back' : billMode ? 'Complete the final bill' : !canPay ? 'Receive vehicle — record the return' : 'Receive vehicle — complete rental'} width={isReturn ? 'max-w-[1400px]' : 'max-w-3xl'} maxHeight="max-h-[96vh]">
       <div className="space-y-3">
         <div className="rounded-xl bg-navy-50/70 px-3 py-2 text-sm flex flex-wrap justify-between gap-2">
-          <span><b className="text-navy-800">{b.customerName}</b> <span className="text-navy-500">· {vehicle ? `${vehicle.brand} ${vehicle.model} (${vehicle.vehicleNumber})` : ''}</span></span>
+          <span><b className="text-navy-800">{b.customerName}</b> <span className="text-navy-500">· {handCar ? `${handCar.brand} ${handCar.model} (${handCar.vehicleNumber})` : ''}</span></span>
           {isReturn && pickup && <span className="text-xs text-navy-500">At pickup: {kmWithMeter(pickup.odometer, pickup.meter)} · fuel {pickup.fuel}</span>}
         </div>
+        {startPlan && handCar && (
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            <b>Hand over {handCar.brand} {handCar.model} ({handCar.vehicleNumber})</b> — the customer starts with it until {new Date(startPlan.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })}, then changes to the booked {vehicle ? `${vehicle.brand} ${vehicle.model} (${vehicle.vehicleNumber})` : 'car'}. Record its km and fuel below.
+          </p>
+        )}
         {billMode && ret0 && (
           <p className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-sm text-violet-900">
             <b>Returned {new Date(ret0.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })} — recorded by {ret0.by}.</b> The readings below are as recorded (correct them if needed). The customer has been told the final bill follows: when you complete it, they get the final bill with the invoice link.

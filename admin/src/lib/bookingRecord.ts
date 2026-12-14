@@ -191,6 +191,19 @@ export function openingPayments(b: Pick<Booking, 'payments' | 'paidAmount' | 'ad
   return out;
 }
 
+/** Cash security deposit agreed but not received yet — collected at the handover (agreement.depositRequired − received) */
+export const depositDue = (b: Pick<Booking, 'depositType' | 'depositAmount' | 'agreement'>) =>
+  b.depositType && b.depositType !== 'cash' ? 0 : Math.max(0, (b.agreement?.depositRequired ?? 0) - (b.depositAmount ?? 0));
+
+/** Charges put on the final bill (collected at the return, not at the handover) */
+export const finalBillCharges = (b: Pick<Booking, 'charges'>) =>
+  (b.charges ?? []).filter((c) => c.status === 'Charged' && c.amount > 0 && c.collect === 'final').reduce((s, c) => s + c.amount, 0);
+
+/** Everything to collect at the handover: the bill still due (less what goes on the final bill) + the deposit not received yet */
+export function dueAtPickup(b: Booking, vehicle?: Vehicle): number {
+  return Math.max(0, priceBreakdown(b, vehicle).due - finalBillCharges(b)) + depositDue(b);
+}
+
 /** Cash deposit still held (collected − returned − deducted) */
 export const depositHeld = (b: Booking) =>
   b.depositType === 'cash' ? Math.max(0, (b.depositAmount ?? 0) - (b.depositReturned ?? 0) - (b.depositDeduction ?? 0)) : 0;

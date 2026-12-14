@@ -24,6 +24,8 @@ import WhatsAppTemplates from './pages/WhatsAppTemplates';
 import Commissions from './pages/Commissions';
 import Owners from './pages/Owners';
 import PartnerApplications from './pages/PartnerApplications';
+import PartnerConsultation from './pages/PartnerConsultation';
+import AgreementDocuments from './pages/AgreementDocuments';
 import Expenses from './pages/Expenses';
 import Drivers from './pages/Drivers';
 import Notifications from './pages/Notifications';
@@ -182,6 +184,7 @@ export default function App() {
           <Route path="/incomplete"    element={allow('/incomplete', <Incomplete />)} />
           <Route path="/owners"        element={allow('/owners', <Owners />)} />
           <Route path="/partners"      element={allow('/partners', <PartnerApplications />)} />
+          <Route path="/partners/:id/consultation" element={allow('/partners', <PartnerConsultation />)} />
           <Route path="/permissions"   element={allow('/permissions', <Permissions />)} />
           <Route path="/settings"      element={allow('/settings', <Settings />)} />
           <Route path="/credit"        element={allow('/credit', <CreditManagement />)} />
@@ -192,6 +195,7 @@ export default function App() {
           <Route path="/breakdowns/:id" element={allow('/breakdowns', <BreakdownIncident />)} />
           <Route path="/website"       element={allow('/website', <Website />)} />
           <Route path="/agreement-design" element={allow('/agreement-design', <AgreementDesign key="agreement" />)} />
+          <Route path="/agreement-documents" element={allow('/agreement-documents', <AgreementDocuments />)} />
           <Route path="/invoice-design" element={allow('/invoice-design', <AgreementDesign key="invoice" doc="invoice" />)} />
           <Route path="/feedback"      element={allow('/feedback', <Feedback />)} />
           <Route path="/agreements"    element={allow('/agreements', <Agreements />)} />

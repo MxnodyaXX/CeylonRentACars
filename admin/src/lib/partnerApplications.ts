@@ -37,6 +37,7 @@ function fromDb(r: Record<string, unknown>): PartnerApplication {
     infoRequest: str(r.info_request), applicantReply: str(r.applicant_reply), reviewNotes: str(r.review_notes),
     inspection: (r.inspection as PartnerApplication['inspection']) ?? undefined,
     verification: (r.verification as PartnerApplication['verification']) ?? undefined,
+    firstCall: (r.first_call as PartnerApplication['firstCall']) ?? undefined,
     agreedDaily: num(r.agreed_daily), agreedMonthly: num(r.agreed_monthly), commissionRate: num(r.commission_rate),
     decisionReason: str(r.decision_reason), ownerId: str(r.owner_id), vehicleId: str(r.vehicle_id),
     decidedBy: str(r.decided_by), decidedAt: str(r.decided_at),
@@ -64,13 +65,24 @@ type Patch = Partial<{
   photos: string[]; documents: PartnerApplication['documents'];
   agreed_daily: number | null; agreed_monthly: number | null; commission_rate: number | null; decision_reason: string | null;
   owner_id: string; vehicle_id: string; decided_by: string; decided_at: string;
+  first_call: unknown;
+}> & DetailsPatch;
+
+/** The owner's and the vehicle's details, as checked on the consultation */
+export type DetailsPatch = Partial<{
+  name: string; email: string | null; nic: string; address: string; city: string | null;
+  vehicle_number: string; brand: string; model: string; year: number | null; category: string | null; color: string | null;
+  seats: number | null; transmission: string | null; fuel_type: string | null; mileage: number | null; available_from: string | null;
 }>;
 
 /** Save a change and add it to the application's history */
 export async function updateApplication(a: PartnerApplication, patch: Patch, by: string, text?: string): Promise<PartnerApplication> {
   const history = text ? [...a.history, { at: new Date().toISOString(), by, text }] : a.history;
   const { data, error } = await supabase.from('partner_applications').update({ ...patch, history }).eq('id', a.id).select('*').single();
-  if (error) throw error;
+  if (error) {
+    if (/first_call/.test(error.message)) throw new Error('Run admin/supabase/security/42_partner_first_call.sql in the Supabase SQL Editor first.');
+    throw error;
+  }
   return fromDb(data);
 }
 
@@ -95,13 +107,13 @@ function bankFromCall(a: PartnerApplication): Partial<Owner> {
   const ans = a.verification?.answers ?? {};
   const bank = ans.bankName?.value?.trim(), acc = ans.bankAccount?.value?.trim();
   if (!bank && !acc) return {};
-  const [number, holder] = (acc ?? '').split(/s*[—–-]s*|,s*/);
+  const [number, holder] = (acc ?? '').split(/\s*[—–-]\s*|,\s*/);
   return { bankName: bank || undefined, accountNumber: number?.trim() || acc || undefined, accountHolderName: holder?.trim() || undefined };
 }
 
 /** Admin adds a file the owner sent another way (WhatsApp, email) — kept in the same private bucket */
 export async function uploadForApplication(a: PartnerApplication, file: File, kind: string): Promise<string> {
-  const ext = (file.name.match(/.([A-Za-z0-9]{2,5})$/)?.[1] ?? 'jpg').toLowerCase();
+  const ext = (file.name.match(/\.([A-Za-z0-9]{2,5})$/)?.[1] ?? 'jpg').toLowerCase();
   const path = `${a.phone}/admin-${Date.now()}-${kind}.${ext}`;
   const { error } = await supabase.storage.from(PARTNER_BUCKET).upload(path, file, { contentType: file.type || undefined });
   if (error) throw error;

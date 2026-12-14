@@ -4,11 +4,13 @@
    A4 print window (print or "Save as PDF").
    ===================================================================== */
 import type { Booking, Vehicle } from '../types';
-import { bookingNo, depositHeld, ledgerOf, priceBreakdown, rs } from './bookingRecord';
+import { bookingNo, depositDue, depositHeld, dueAtPickup, ledgerOf, priceBreakdown, rs } from './bookingRecord';
 import { isBillPending } from './billing';
 import { earlierKm } from './exchange';
 import { tripKmProvider } from './tripKm';
-import { agreementHtml, agreementValues, invoiceTemplateFor } from './agreementTemplate';
+import { agreementHtml, agreementValues, invoiceTemplateFor, needsCompanySignature, type AgreementTemplate } from './agreementTemplate';
+import { askSignatory, defaultSignature, signatureValues, type StaffSignature } from './signatures';
+import { toast } from '../store/useToast';
 import { useAuthStore } from '../store/useAuthStore';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -27,6 +29,7 @@ export function invoiceHtml(b: Booking, vehicle?: Vehicle): string {
   const included = (vehicle?.includedKmPerDay ?? 100) * (b.totalDays || 1);
   const payments = ledgerOf(b).filter((p) => p.kind === 'Payment' || p.kind === 'Advance' || p.kind === 'Refund');
   const held = depositHeld(b);
+  const depDue = depositDue(b);
 
   const lineRows = price.lines.map((l) => `<tr><td>${esc(l.label)}${l.detail ? `<div class="muted" style="font-size:11px">${esc(l.detail)}</div>` : ''}</td><td class="num${l.amount < 0 ? ' minus' : ''}">${l.amount < 0 ? '− ' + rs(-l.amount) : rs(l.amount)}</td></tr>`).join('');
   const payRows = payments.length
@@ -81,7 +84,9 @@ export function invoiceHtml(b: Booking, vehicle?: Vehicle): string {
   <table class="totals">
     <tr><td>Total</td><td class="num">${rs(price.bill)}</td></tr>
     <tr><td>Paid</td><td class="num">${rs(price.paid)}</td></tr>
-    <tr class="big"><td>Balance due</td><td class="num due">${price.due > 0 ? rs(price.due) : 'Paid in full'}</td></tr>
+    <tr class="${depDue > 0 ? '' : 'big'}"><td>${depDue > 0 ? 'Rental due' : 'Balance due'}</td><td class="num due">${price.due > 0 ? rs(price.due) : 'Paid in full'}</td></tr>
+    ${depDue > 0 ? `<tr><td>Security deposit due <span class="muted">(refundable)</span></td><td class="num">${rs(depDue)}</td></tr>
+    <tr class="big"><td>Total due at handover</td><td class="num" style="color:#B91C1C">${rs(dueAtPickup(b, vehicle))}</td></tr>` : ''}
   </table>
 
   <h3 style="margin:22px 0 0;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#71717A">Payments</h3>
@@ -111,14 +116,17 @@ export function withPaidStamp(html: string): string {
 
 /** The invoice's HTML: the design made in Settings → Invoice design when one is saved, else the built-in invoice —
  *  stamped "Paid in full" when the rental is completed and fully paid */
-export async function designedInvoiceHtml(b: Booking, vehicle?: Vehicle): Promise<string> {
+export async function designedInvoiceHtml(b: Booking, vehicle?: Vehicle,
+  /** who signs for the company (asked when printing); not given = the usual signature (documents sent automatically) */
+  sig?: StaffSignature | null, tpl?: AgreementTemplate | null): Promise<string> {
   // the template chosen for this booking's case (customer owes / we owe the customer), else the invoice in use
-  const t = await invoiceTemplateFor(b, vehicle).catch(() => null);
+  const t = tpl !== undefined ? tpl : await invoiceTemplateFor(b, vehicle).catch(() => null);
   const paid = isPaidInFull(b, vehicle);
   if (t && t.pages.length) {
     // a design with a payment summary: the stamp sits on the summary (and moves with it); otherwise over the page
     const onSummary = paid && t.elements.some((e) => e.kind === 'summaryTable');
-    const values = { ...agreementValues(b, vehicle, { staff: useAuthStore.getState().currentUser?.name ?? '' }), ...(onSummary ? { paidStamp: stampSrc() } : {}) };
+    const signer = sig !== undefined ? sig : needsCompanySignature(t) ? await defaultSignature().catch(() => null) : null;
+    const values = { ...agreementValues(b, vehicle, { staff: useAuthStore.getState().currentUser?.name ?? '' }), ...signatureValues(signer), ...(onSummary ? { paidStamp: stampSrc() } : {}) };
     const html = agreementHtml(t, values, `${invoiceNo(b)} — ${b.customerName}`);
     return paid && !onSummary ? withPaidStamp(html) : html;
   }
@@ -141,10 +149,27 @@ export async function invoicePdfLink(b: Booking, vehicle?: Vehicle): Promise<str
 
 /** Opens the invoice in a print window (print or save as PDF): the designed invoice (Settings → Invoice design)
  *  when one is set up, otherwise the built-in one. The window opens straight away (inside the click). */
-export function printInvoice(b: Booking, vehicle?: Vehicle) {
-  const w = window.open('', '_blank', 'width=820,height=1100');
-  if (!w) return false;
-  w.document.write('<p style="font-family:Arial,sans-serif;padding:24px;color:#555">Preparing the invoice…</p>');
-  void designedInvoiceHtml(b, vehicle).then((html) => { w.document.open(); w.document.write(html); w.document.close(); });
+export function printInvoice(b: Booking, vehicle?: Vehicle,
+  /** usual: don't ask, put the usual signature (to look at the document as it is sent) */
+  opts: { usual?: boolean } = {}) {
+  void (async () => {
+    const t = await invoiceTemplateFor(b, vehicle).catch(() => null);
+    // a design with the company's "Authorized by" signature: whoever prints says whose it is
+    let sig: StaffSignature | null = null;
+    if (needsCompanySignature(t)) {
+      if (opts.usual) sig = await defaultSignature().catch(() => null);
+      else {
+        const who = await askSignatory(b.status === 'Confirmed' ? 'this booking confirmation' : 'this invoice');
+        if (who === undefined) return;
+        sig = who;
+      }
+    }
+    const w = window.open('', '_blank', 'width=820,height=1100');
+    if (!w) { toast.error('Invoice not opened', 'Allow pop-ups for this site and try again.'); return; }
+    w.document.write('<p style="font-family:Arial,sans-serif;padding:24px;color:#555">Preparing the invoice…</p>');
+    const html = await designedInvoiceHtml(b, vehicle, sig, t);
+    w.document.open(); w.document.write(html); w.document.close();
+  })();
   return true;
 }
+

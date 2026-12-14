@@ -1,3 +1,4 @@
+import { isOutOfUse, outOfUseText } from '../lib/vehicleStatus';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { supabaseEnabled } from '../lib/supabase';
@@ -560,7 +561,7 @@ export const useBreakdownStore = create<BdState>()(persist((set, get) => {
         const car = st.vehicles.find((v) => v.id === x.replacementVehicleId);
         if (!car) return 'Choose the replacement vehicle.';
         if (car.id === b.vehicleId) return 'Choose a different vehicle from the broken one.';
-        if (car.status === 'Maintenance') return `${carName(car.id)} is under maintenance.`;
+        if (isOutOfUse(car.status)) return `${carName(car.id)} is ${outOfUseText(car.status)}.`;
         if (!st.isVehicleAvailable(car.id, at.toLocaleDateString('en-CA'), b.endDate, undefined, at.toTimeString().slice(0, 5), b.endTime)) {
           return `${carName(car.id)} is not free until the end of this booking.`;
         }
@@ -711,7 +712,7 @@ export const useBreakdownStore = create<BdState>()(persist((set, get) => {
       if (car.id === w.replacementVehicleId || car.id === b.vehicleId) return 'Choose a different car from the ones already on this booking.';
       // check the next car before anything is closed, so nothing changes when it can't go
       const at = new Date(x.at);
-      if (car.status === 'Maintenance') return `${carName(car.id)} is under maintenance.`;
+      if (isOutOfUse(car.status)) return `${carName(car.id)} is ${outOfUseText(car.status)}.`;
       if (!st.isVehicleAvailable(car.id, at.toLocaleDateString('en-CA'), b.endDate, undefined, at.toTimeString().slice(0, 5), b.endTime)) return `${carName(car.id)} is not free until the end of this booking.`;
       if (!(x.nextOdometer != null && x.nextOdometer > 0)) return `Enter the odometer of ${carName(car.id)} as it goes to the customer.`;
       if (x.nextRate != null && !(x.nextRate >= 0)) return 'Enter a valid daily rate for the next car.';

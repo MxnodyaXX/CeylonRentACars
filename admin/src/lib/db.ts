@@ -47,6 +47,7 @@ function vFromDb(r: Record<string, unknown>): Vehicle {
     webPrice: numOpt(r.web_price),
     webWedding: r.web_wedding === true,
     weddingOnly: r.wedding_only === true,
+    webHidden: r.web_hidden === true,
     wedding: readWedding(r.wedding_details),
     ownerTerms: readOwnerTerms(r.owner_terms),
     ownerShare: readOwnerShare(r.owner_share),
@@ -87,6 +88,7 @@ function vToDb(v: Vehicle) {
     // wedding cars: only sent when set, so plain rental cars still save before 20_wedding_vehicles.sql
     ...(v.webWedding && { web_wedding: true }),
     ...(v.weddingOnly && { wedding_only: true }),
+    ...(v.webHidden && { web_hidden: true }),
     ...(v.wedding && { wedding_details: v.wedding }),
     ...(v.ownerTerms && { owner_terms: v.ownerTerms }),
     ...(v.ownerShare && { owner_share: v.ownerShare }),
@@ -606,6 +608,7 @@ export const db = {
     if ('webPrice' in u) row.web_price = u.webPrice ?? null
     if (u.webWedding !== undefined) row.web_wedding = u.webWedding
     if (u.weddingOnly !== undefined) row.wedding_only = u.weddingOnly
+    if (u.webHidden !== undefined) row.web_hidden = u.webHidden
     if ('ownerTerms' in u) row.owner_terms = u.ownerTerms ?? null
     if ('ownerShare' in u) row.owner_share = u.ownerShare ?? null
     if ('wedding' in u) row.wedding_details = u.wedding ?? null

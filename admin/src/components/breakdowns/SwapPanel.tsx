@@ -15,6 +15,7 @@ import type { SwapMeters } from '../../lib/breakdowns';
 import KmReading from '../ui/KmReading';
 import { Chips, ErrorLine, Field, Grid, KV, Section, fromLocalInput, nowLocal, rs, toLocalInput, when } from './bdui';
 import { toast } from '../../store/useToast';
+import { isOutOfUse } from '../../lib/vehicleStatus';
 
 /*
  * The replacement period of a breakdown (breakdown_vehicle_swaps) — separate from the booking's
@@ -59,7 +60,7 @@ function useFreeCars(bookingId: string | undefined, atLocal: string, exclude: (s
   return useMemo(() => {
     if (!b) return [];
     const at = new Date(fromLocalInput(atLocal) ?? Date.now());
-    return vehicles.filter((v) => v.id !== b.vehicleId && !exclude.includes(v.id) && v.status !== 'Maintenance'
+    return vehicles.filter((v) => v.id !== b.vehicleId && !exclude.includes(v.id) && !isOutOfUse(v.status)
       && isVehicleAvailable(v.id, at.toLocaleDateString('en-CA'), b.endDate, undefined, at.toTimeString().slice(0, 5), b.endTime))
       .sort((a, c) => a.dailyRent - c.dailyRent);
     // eslint-disable-next-line react-hooks/exhaustive-deps

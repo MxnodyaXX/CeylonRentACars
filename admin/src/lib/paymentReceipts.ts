@@ -12,6 +12,7 @@
 import type { Booking, PaymentEntry, Vehicle } from '../types';
 import { SHOP_PAID_METHOD, bookingBill } from './credit';
 import { bookingNo, ledgerOf } from './bookingRecord';
+import { askSignatory, defaultSignature } from './signatures';
 
 export type ReceiptKind = 'advance' | 'handover' | 'final';
 export type ReceiptMethod = 'cash' | 'bank' | 'card' | 'other';
@@ -38,6 +39,8 @@ export interface PaymentReceipt {
   paidNow?: number;
   deposit?: number;
   paidBy?: 'Customer' | 'Company';
+  /** the "Authorized by" signature (a picture, transparent PNG) of whoever signs for the company */
+  signature?: string;
 }
 
 const HOUR = 3600_000;
@@ -146,7 +149,10 @@ interface Layout {
   deposit?: Spot;
   /** final: "Paid (Customer/Company)" — the word circled for who paid */
   paidBy?: Record<'Customer' | 'Company', { x: number; y: number; w: number; h: number }>;
+  /** the space above the "Authorized By" line, for the signature */
+  sig: Box;
 }
+interface Box { x: number; y: number; w: number; h: number }
 const RED = '#e3161d', INK = '#151515';
 const head = (y: number) => ({ bookingNo: { x: 193, y, size: 29, bold: true, color: INK }, receiptNo: { x: 653, y, size: 29, bold: true, color: RED }, date: { x: 1146, y: y + 2, size: 26, bold: true, color: INK } });
 const LAYOUT: Record<ReceiptKind, Layout> = {
@@ -155,6 +161,7 @@ const LAYOUT: Record<ReceiptKind, Layout> = {
     payee: { x: 392, y: 340, w: 480 }, vehicle: { x: 392, y: 398, w: 480 }, period: { x: 392, y: 455, w: 480 }, reference: { x: 392, y: 572, w: 480 },
     ticks: { cash: { x: 400, y: 538 }, bank: { x: 498, y: 538 }, card: { x: 673, y: 538 }, other: { x: 776, y: 538 } },
     amounts: [{ x: 1402, y: 463, right: true }, { x: 1402, y: 522, right: true }, { x: 1395, y: 594, right: true, size: 30, bold: true, color: RED }],
+    sig: { x: 880, y: 816, w: 355, h: 84 },
   },
   final: {
     img: '/img/receipts/final.png', W: 1448, H: 1086, ...head(247),
@@ -163,6 +170,7 @@ const LAYOUT: Record<ReceiptKind, Layout> = {
     amounts: [{ x: 1402, y: 382, right: true }, { x: 1402, y: 449, right: true, size: 22 }, { x: 1402, y: 510, right: true, bold: true, color: RED },
       { x: 1402, y: 569, right: true }, { x: 1395, y: 640, right: true, size: 30, bold: true, color: RED }],
     paidBy: { Customer: { x: 966, y: 566, w: 108, h: 36 }, Company: { x: 1072, y: 566, w: 100, h: 36 } },
+    sig: { x: 880, y: 816, w: 355, h: 84 },
   },
   handover: {
     img: '/img/receipts/handover.png', W: 1536, H: 1024,
@@ -172,6 +180,7 @@ const LAYOUT: Record<ReceiptKind, Layout> = {
     amounts: [{ x: 1480, y: 302, right: true }, { x: 1480, y: 371, right: true }, { x: 1480, y: 437, right: true, bold: true, color: RED },
       { x: 1480, y: 501, right: true }, { x: 1474, y: 575, right: true, size: 30, bold: true, color: RED }],
     deposit: { x: 589, y: 747, size: 24, bold: true, center: true, w: 256 },
+    sig: { x: 935, y: 808, w: 355, h: 70 },
   },
 };
 
@@ -191,7 +200,8 @@ export function amountTexts(r: PaymentReceipt): string[] {
 type Op =
   | { t: 'text'; s: Spot; text: string }
   | { t: 'tick'; x: number; y: number }
-  | { t: 'ring'; x: number; y: number; w: number; h: number };
+  | { t: 'ring'; x: number; y: number; w: number; h: number }
+  | { t: 'sig'; src: string; x: number; y: number; w: number; h: number };
 
 function opsFor(r: PaymentReceipt): Op[] {
   const L = LAYOUT[r.kind];
@@ -205,6 +215,7 @@ function opsFor(r: PaymentReceipt): Op[] {
     ...(L.paidBy && r.paidBy ? [{ t: 'ring' as const, ...L.paidBy[r.paidBy] }] : []),
     ...amountTexts(r).map((a, i) => text(L.amounts[i], a)),
     ...(L.deposit ? [text(L.deposit, r.deposit ? r.deposit.toLocaleString('en-US') : '—')] : []),
+    ...(r.signature ? [{ t: 'sig' as const, src: r.signature, ...L.sig }] : []),
   ];
 }
 
@@ -213,6 +224,7 @@ const LINE = 1.25;   // the text's line height: the letters sit (1.25 − 1) / 2
 
 function opHtml(W: number, o: Op): string {
   if (o.t === 'tick') return `<div class="t tick" style="left:${o.x}px;top:${o.y}px">✓</div>`;
+  if (o.t === 'sig') return `<img class="sig" src="${esc(o.src)}" alt="" style="left:${o.x}px;top:${o.y}px;width:${o.w}px;height:${o.h}px">`;
   if (o.t === 'ring') return `<div class="ring" style="left:${o.x}px;top:${o.y}px;width:${o.w}px;height:${o.h}px"></div>`;
   const s = o.s, size = s.size ?? 25;
   const pos = s.right ? `right:${W - s.x}px;text-align:right;` : s.center ? `left:${s.x - (s.w ?? 0) / 2}px;width:${s.w}px;text-align:center;` : `left:${s.x}px;`;
@@ -230,6 +242,7 @@ const STYLE = `
   body{background:#e9ebef;font-family:'Plus Jakarta Sans','Poppins',Arial,sans-serif}
   .rc{position:relative;background:#fff;overflow:hidden}
   .rc img{position:absolute;left:0;top:0;width:100%;height:100%}
+  .rc img.sig{left:auto;top:auto;object-fit:contain;object-position:center bottom}
   .t{position:absolute;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25;letter-spacing:.1px}
   .ring{position:absolute;border:3px solid ${RED};border-radius:50%}
   .tick{font-size:34px;font-weight:800;color:${RED};line-height:1}
@@ -245,15 +258,30 @@ export function paymentReceiptHtml(r: PaymentReceipt): string {
 <style>${STYLE}</style></head><body><div class="page">${paymentReceiptBlock(r)}</div></body></html>`;
 }
 
-/** the Receipt button on a payment: opens it to print / save (opened inside the click, so pop-up blockers allow it) */
-export function printPaymentReceipt(b: Booking, vehicle: Vehicle | undefined, entryId: string): boolean {
+/**
+ * The Receipt button on a payment: asks whose signature goes on the "Authorized by" line, then opens it to print / save
+ * (the click on the answer lets the window open without the pop-up blocker stopping it).
+ * Resolves false when there's no receipt for it, the window was blocked, or the asking was cancelled (null).
+ */
+export async function printPaymentReceipt(b: Booking, vehicle: Vehicle | undefined, entryId: string,
+  /** usual: don't ask, put the usual signature (to look at the receipt as it is sent) */
+  opts: { usual?: boolean } = {}): Promise<boolean | null> {
   const r = paymentReceiptFor(b, vehicle, entryId);
   if (!r) return false;
+  const who = opts.usual ? await defaultSignature().catch(() => null) : await askSignatory('this receipt');
+  if (who === undefined) return null;
   const w = window.open('', '_blank');
   if (!w) return false;
-  w.document.write(paymentReceiptHtml(r));
+  w.document.write(paymentReceiptHtml({ ...r, signature: who?.image }));
   w.document.close();
   return true;
+}
+
+/** a picture drawn into a box, kept in shape, sitting on the box's bottom (the signature line) */
+function drawContained(g: CanvasRenderingContext2D, img: HTMLImageElement, o: Box) {
+  const k = Math.min(o.w / img.naturalWidth, o.h / img.naturalHeight);
+  const w = img.naturalWidth * k, h = img.naturalHeight * k;
+  g.drawImage(img, o.x + (o.w - w) / 2, o.y + o.h - h, w, h);
 }
 
 /** a text cut to fit its line, with "…" */
@@ -280,7 +308,12 @@ export async function paymentReceiptCanvas(r: PaymentReceipt, scale = 1.25): Pro
   g.drawImage(img, 0, 0, L.W, L.H);
   g.textBaseline = 'top';
   for (const o of opsFor(r)) {
-    if (o.t === 'ring') {
+    if (o.t === 'sig') {
+      const sig = new Image();
+      sig.src = o.src;
+      const ok = await sig.decode().then(() => true, () => false);
+      if (ok && sig.naturalWidth) drawContained(g, sig, o);
+    } else if (o.t === 'ring') {
       g.strokeStyle = RED; g.lineWidth = 3;
       g.beginPath(); g.ellipse(o.x + o.w / 2, o.y + o.h / 2, o.w / 2, o.h / 2, 0, 0, Math.PI * 2); g.stroke();
     } else if (o.t === 'tick') {
@@ -316,7 +349,9 @@ export async function paymentReceiptPdf(r: PaymentReceipt): Promise<Blob | null>
 export async function paymentReceiptLink(b: Booking, vehicle: Vehicle | undefined, entryId: string): Promise<string | null> {
   const r = paymentReceiptFor(b, vehicle, entryId);
   if (!r) return null;
-  const blob = await paymentReceiptPdf(r);
+  // sent without anyone to ask: the usual signature (Permissions → Team)
+  const sig = await defaultSignature().catch(() => null);
+  const blob = await paymentReceiptPdf({ ...r, signature: sig?.image });
   if (!blob) return null;
   const { uploadReceiptPdf } = await import('./printReceipt');
   return uploadReceiptPdf(b.id, blob);

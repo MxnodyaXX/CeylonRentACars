@@ -6,6 +6,7 @@ import { cleanUsername } from '../../lib/staffAuth';
 import { ABILITIES, JOBS, PARTS, jobLabel, jobOf, partOn, presetFor, toggleAbility, togglePart } from '../../lib/staffRoles';
 import type { AppUser, StaffAbility, StaffJob, StaffPart, StaffPerms } from '../../types/auth';
 import { askConfirm } from '../../lib/dialog';
+import SignatureField from './SignatureField';
 
 /*
  * Permissions → Team: one login per employee. The job fills in the usual abilities; the admin can
@@ -251,6 +252,7 @@ function TeamCard({ u, onCredentials }: { u: AppUser; onCredentials: (c: { usern
               {u.disabled ? <><ShieldCheck size={12} /> Switch on</> : <><ShieldOff size={12} /> Switch off</>}
             </button>
           </div>
+          <SignatureField u={u} canDefault />
           <AbilitySwitches perms={perms} disabled={busy || u.disabled} onToggle={(k) => save({ permissions: toggleAbility(perms, k) })} onTogglePart={(k) => save({ permissions: togglePart(perms, k) })} />
           {differs && u.job && (
             <button type="button" disabled={busy} onClick={() => save({ permissions: presetFor(u.job!) }, 'Abilities reset')}
@@ -274,6 +276,11 @@ export default function TeamLogins() {
         <p><b>One login per person.</b> Everything done in the admin is recorded under the name of whoever signed in, so shared logins hide who did what.</p>
         <p>Admins (full access): {admins.length ? admins.map((a) => `${a.name} (@${a.username})`).join(', ') : '—'}. Admin logins are made in the Supabase dashboard only.</p>
       </div>
+      {admins.length > 0 && (
+        <div className="space-y-2">
+          {admins.map((a) => <div key={a.id}><p className="text-xs font-semibold text-navy-600 mb-1">{a.name} <span className="font-normal text-navy-400">· admin</span></p><SignatureField u={a} canDefault /></div>)}
+        </div>
+      )}
       {fresh && <Credentials username={fresh.username} password={fresh.password} onDone={() => setFresh(null)} />}
       {team.map((u) => <TeamCard key={u.id} u={u} onCredentials={setFresh} />)}
       {team.length === 0 && <p className="text-sm text-navy-400">No team logins yet — add Buddhi, Dinithi and Thisaga below.</p>}

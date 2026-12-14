@@ -40,13 +40,13 @@ describe('what is missing before approval', () => {
   it('a fresh application: the call, the inspection and every document block approval', () => {
     const m = missingForApproval(base)
     expect(m.filter((x) => x.critical).map((x) => x.label)).toEqual([
-      'Owner check call', 'Inspection', 'CR copy', 'NIC front', 'NIC back', 'Insurance certificate', 'Revenue licence',
+      'First call', 'Consultation', 'Inspection', 'CR copy', 'NIC front', 'NIC back', 'Insurance certificate', 'Revenue licence',
     ])
     expect(m.find((x) => x.where === 'photos')?.critical).toBe(false)
   })
 
   it('a started call must be finished; a "not verified" verdict still blocks', () => {
-    expect(missingForApproval({ ...base, verification: allGood() })[0].label).toBe('Finish the owner check call')
+    expect(missingForApproval({ ...base, verification: allGood() })[0].label).toBe('Finish the consultation')
     const notOk = { ...allGood(), finishedAt: 'x', verdict: 'Not verified — do not list' as const }
     expect(missingForApproval({ ...base, verification: notOk })[0].label).toBe('Owner not verified')
   })

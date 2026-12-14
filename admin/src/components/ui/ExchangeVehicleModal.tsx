@@ -7,6 +7,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { FUEL_LEVELS } from '../../lib/bookingRecord';
 import { currentLegStart, legsOf, previewExchange, suggestedDays } from '../../lib/exchange';
 import type { Booking, DamagePayer } from '../../types';
+import { isOutOfUse } from '../../lib/vehicleStatus';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const localNow = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
@@ -73,7 +74,7 @@ export default function ExchangeVehicleModal({ booking: b, onClose }: { booking:
 
   const atIso = at ? new Date(at).toISOString() : '';
   const atDate = at.slice(0, 10), atTime = at.slice(11, 16);
-  const free = useMemo(() => vehicles.filter((v) => v.id !== b.vehicleId && v.status !== 'Maintenance'
+  const free = useMemo(() => vehicles.filter((v) => v.id !== b.vehicleId && !isOutOfUse(v.status)
     && atDate && isVehicleAvailable(v.id, atDate, b.endDate, b.id, atTime, b.endTime)), [vehicles, b, atDate, atTime, isVehicleAvailable]);
   const to = vehicles.find((v) => v.id === toId);
   const p = to && days !== '' ? previewExchange(b, Number(days), to.dailyRent) : null;

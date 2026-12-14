@@ -1,3 +1,4 @@
+import { isOutOfUse } from '../lib/vehicleStatus';
 import PayoutReminder from '../components/ui/PayoutReminder';
 import { useCustomerPrivacy } from '../lib/ownerPrivacy';
 import { FIXED_LABEL, HIDDEN_AMOUNT, useOwnerMoney } from '../lib/ownerMoney';
@@ -125,11 +126,11 @@ export default function DashboardClassic() {
   /* vehicle availability is always company-wide (owners can see fleet status) */
   const available      = vehicles.filter((v) => v.status === 'Available');
   const onRent         = vehicles.filter((v) => v.status === 'Ongoing' || v.status === 'Reserved');
-  const underRepair    = vehicles.filter((v) => v.status === 'Maintenance');
+  const underRepair    = vehicles.filter((v) => isOutOfUse(v.status));
   /* scoped vehicle lists for the fleet columns */
   const scopedAvailable   = scopedVehicles.filter((v) => v.status === 'Available');
   const scopedOnRent      = scopedVehicles.filter((v) => v.status === 'Ongoing' || v.status === 'Reserved');
-  const scopedUnderRepair = scopedVehicles.filter((v) => v.status === 'Maintenance');
+  const scopedUnderRepair = scopedVehicles.filter((v) => isOutOfUse(v.status));
   const completedRentals = scopedBookings.filter((b) => b.status === 'Completed').length;
   const uniqueCustomers  = new Set(scopedBookings.map((b) => b.customerPhone)).size;
 

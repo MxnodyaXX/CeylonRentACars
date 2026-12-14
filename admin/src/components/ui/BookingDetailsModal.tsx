@@ -21,8 +21,9 @@ import BookingMessages from './BookingMessages';
 import ExtendRentalModal from './ExtendRentalModal';
 import SwapVehicleModal from './SwapVehicleModal';
 import ExchangeVehicleModal from './ExchangeVehicleModal';
+import StartCarChangeModal, { StartCarPlan } from './StartCarChangeModal';
 import BookingBreakdownsTab from '../breakdowns/BookingBreakdownsTab';
-import { legsOf, mainCommission } from '../../lib/exchange';
+import { legsOf, mainCommission, pendingStartCar } from '../../lib/exchange';
 import { chargedExtraKm } from '../../lib/tripKm';
 import { tripKmFor, useBreakdownStore } from '../../store/useBreakdownStore';
 import { SwapReadingsFix } from '../breakdowns/SwapPanel';
@@ -32,8 +33,9 @@ import { useStore, textFinalBillNow } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { toast } from '../../store/useToast';
 import { printInvoice } from '../../lib/printInvoice';
+import { TRIP_LABEL } from '../../lib/driverFees';
 import {
-  CHECK_ITEMS, customerDetailsMessage, customerDetailsToAsk, missingInfo, parseChanges, bookingNo, deleteBookingFile, depositHeld, fileUrl, historyOf, ledgerOf, legacyAdvance, plainNotes, priceBreakdown, chargeLine, type PriceLine, rs, uploadBookingFile, newId, shownStatus,
+  CHECK_ITEMS, customerDetailsMessage, customerDetailsToAsk, missingInfo, parseChanges, bookingNo, deleteBookingFile, depositDue, depositHeld, finalBillCharges, fileUrl, historyOf, ledgerOf, legacyAdvance, plainNotes, priceBreakdown, chargeLine, type PriceLine, rs, uploadBookingFile, newId, shownStatus,
 } from '../../lib/bookingRecord';
 import { durationLabel, UNIT, RentalType } from '../../lib/rentalPeriod';
 import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue, bookingOverpaid } from '../../lib/credit';
@@ -46,7 +48,7 @@ import { DEFAULT_POLICIES } from '../../lib/printAgreement';
 import { printBookingAgreement } from '../../lib/agreementTemplate';
 import { feedbackMessage, linkFor } from '../../pages/Feedback';
 import type {
-  ActivityEntry, Booking, BookingDocument, ChargeKind, CustomerInfo, DocumentKind, HandoverChecklist, PaymentEntry, PaymentKind, PaymentReport, RentalAgreement,
+  ActivityEntry, Booking, BookingDocument, ChargeKind, CustomerInfo, ExtraCharge, DocumentKind, HandoverChecklist, PaymentEntry, PaymentKind, PaymentReport, RentalAgreement,
 } from '../../types';
 import { askConfirm, askText } from '../../lib/dialog';
 
@@ -62,7 +64,9 @@ const TABS: { id: Tab; label: string; icon: typeof FileText }[] = [
 ];
 const PAYMENT_KINDS: PaymentKind[] = ['Payment', 'Advance', 'Refund', 'Deposit received', 'Deposit returned'];
 const METHODS = ['Cash', 'Bank transfer', 'Card', 'Online', 'Cheque'];
-const CHARGE_KINDS: ChargeKind[] = ['Traffic fine', 'Toll', 'Parking', 'Damage', 'Fuel', 'Late return', 'Cleaning', 'Other'];
+const CHARGE_KINDS: ChargeKind[] = ['Driver', 'Traffic fine', 'Toll', 'Parking', 'Damage', 'Fuel', 'Late return', 'Cleaning', 'Other'];
+/** how a charge type reads in the list ('Driver': a company driver took the car to the customer or brought it back — airport, hotel…) */
+const chargeKindLabel = (k: ChargeKind) => (k === 'Driver' ? 'Delivery / collection (airport, hotel…)' : k);
 const DOC_KINDS: DocumentKind[] = ['Driving licence', 'NIC / Passport', 'Signed agreement', 'Proof of address', 'Payment proof', 'Damage photo', 'Other'];
 
 const fmtDate = (d?: string) => (d ? new Date(d.length === 10 ? `${d}T00:00:00` : d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
@@ -153,7 +157,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
     // an owner's fixed-amount car has no Payments tab
     return first === 'payments' && om.hides(b) ? (page ? 'vehicle' : 'overview') : first;
   });
-  const [dialog, setDialog] = useState<null | 'pickup' | 'return' | 'recover' | 'bill' | 'extend' | 'swap' | 'exchange'>(null);
+  const [dialog, setDialog] = useState<null | 'pickup' | 'return' | 'recover' | 'bill' | 'extend' | 'swap' | 'exchange' | 'startcar'>(null);
 
   if (!b) return null;
   const vehicle = vehicles.find((v) => v.id === b.vehicleId);
@@ -312,7 +316,10 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
       {vehicle && may.change && b.status === 'Confirmed' && (
         <button type="button" onClick={() => setDialog('swap')} className={`${smallBtn} bg-navy-50 text-navy-700 hover:bg-navy-100`}><ArrowLeftRight size={13} /> Swap vehicle</button>
       )}
-      {vehicle && may.change && b.status === 'Ongoing' && (
+      {vehicle && may.change && b.status === 'Ongoing' && pendingStartCar(b) && (
+        <button type="button" onClick={() => setDialog('startcar')} className={`${smallBtn} bg-sky-50 text-sky-800 hover:bg-sky-100 border border-sky-200`}><ArrowLeftRight size={13} /> Change car</button>
+      )}
+      {vehicle && may.change && b.status === 'Ongoing' && !pendingStartCar(b) && (
         <button type="button" onClick={() => setDialog('exchange')} className={`${smallBtn} bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200`}><ArrowLeftRight size={13} /> Exchange vehicle</button>
       )}
       {vehicle && may.change && b.status === 'Ongoing' && (
@@ -383,6 +390,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
       {dialog === 'extend' && <ExtendRentalModal booking={b} onClose={() => setDialog(null)} />}
       {dialog === 'swap' && <SwapVehicleModal booking={b} onClose={() => setDialog(null)} />}
       {dialog === 'exchange' && <ExchangeVehicleModal booking={b} onClose={() => setDialog(null)} />}
+      {dialog === 'startcar' && <StartCarChangeModal booking={b} onClose={() => setDialog(null)} />}
     </>
   );
 }
@@ -510,8 +518,9 @@ function Overview({ b, by, price, extra, narrow }: {
           const out = b.exchanges?.[0]?.pickup ?? b.checklists?.pickup;
           return <KV k="Actual" v={`${out ? `out ${fmtDateTime(out.at)}` : ''}${b.checklists?.return ? ` · back ${fmtDateTime(b.checklists.return.at)}` : ''}`} />;
         })()}
-        {!!b.exchanges?.length && (
-          <KV k="Exchanged" v={<span className="text-amber-700">{b.exchanges.map((e) => {
+        {pendingStartCar(b) && <div className="my-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900"><StartCarPlan booking={b} /></div>}
+        {!!b.exchanges?.filter((e) => !e.planned).length && (
+          <KV k="Exchanged" v={<span className="text-amber-700">{b.exchanges.filter((e) => !e.planned).map((e) => {
             const v = allVehicles.find((x) => x.id === e.fromVehicleId);
             return `from ${v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : 'previous car'} on ${fmtDateTime(e.at)}`;
           }).join('; ')}</span>} />
@@ -572,7 +581,7 @@ function Overview({ b, by, price, extra, narrow }: {
           {b.creditSettled && (b.creditAmount ?? 0) > 0 && <p className="text-xs text-emerald-700">Credit of {rs(b.creditAmount ?? 0)} settled</p>}
           {b.depositType && (
             <p className="flex justify-between gap-3"><span className="text-navy-500">Deposit ({b.depositType})</span>
-              <span className="font-medium text-navy-800 text-right">{b.depositType === 'cash' ? `${rs(depositHeld(b))} held` : b.depositAssetDescription}</span></p>
+              <span className="font-medium text-navy-800 text-right">{b.depositType === 'cash' ? [depositHeld(b) > 0 || !depositDue(b) ? `${rs(depositHeld(b))} held` : '', depositDue(b) > 0 ? `${rs(depositDue(b))} due at handover` : ''].filter(Boolean).join(' · ') : b.depositAssetDescription}</span></p>
           )}
         </div>
       </Card>
@@ -799,7 +808,7 @@ function ReceiptButtons({ b, entryId, canSend }: { b: Booking; entryId: string; 
   return (
     <span className="ml-2 inline-flex items-center gap-2 whitespace-nowrap">
       <button type="button" title={`${r.receiptNo} — open to print or save as PDF`}
-              onClick={() => { if (!printPaymentReceipt(b, v, entryId)) toast.error('Receipt not opened', 'Allow pop-ups for this site and try again.'); }}
+              onClick={() => { void printPaymentReceipt(b, v, entryId).then((ok) => { if (ok === false) toast.error('Receipt not opened', 'Allow pop-ups for this site and try again.'); }); }}
               className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-navy-600 hover:text-navy-900 underline"><Receipt size={11} /> Receipt</button>
       {canSend && supabaseEnabled && (
         <button type="button" disabled={sending} onClick={() => void send()} title="Text the receipt link to the customer"
@@ -813,11 +822,34 @@ function ReceiptButtons({ b, entryId, canSend }: { b: Booking; entryId: string; 
 function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, extraKmRate }: {
   b: Booking; by: string; canPay: boolean; parts: { record: boolean; refund: boolean; deposit: boolean; charges: boolean }; price: ReturnType<typeof priceBreakdown>; commissionPayout?: number; includedKm: number; extraKmRate: number;
 }) {
-  const { recordPayment, settleDeposit, addCharge, waiveCharge, vehicles, payFromDeposit, recordCheque, clearCheque, bounceCheque, handlePaymentReport } = useStore();
+  const { recordPayment, settleDeposit, addCharge, waiveCharge, vehicles, payFromDeposit, recordCheque, clearCheque, bounceCheque, handlePaymentReport, editBooking, correctPayment, drivers } = useStore();
   const [cheque, setCheque] = useState({ bank: '', date: '' });
   const [texting, setTexting] = useState(false);
   const ledger = ledgerOf(b);
   const held = depositHeld(b);
+  const depDue = depositDue(b);   // agreed, not received yet — collected at the handover
+  /** How much deposit is still to collect at the handover (the agreed deposit = what was received + this) */
+  const setDepositToCollect = async () => {
+    const v = await askText('How much security deposit is still to collect at the handover? (Rs — 0 for none)', { defaultValue: String(depDue || ''), placeholder: 'e.g. 50000', confirmLabel: 'Save' });
+    if (v === null) return;
+    const amt = Math.round(Number(v.replace(/[^\d.]/g, '')) || 0);
+    if (amt === depDue) return;
+    editBooking(b.id, { depositType: b.depositType ?? 'cash', agreement: { ...(b.agreement ?? {}), depositRequired: (b.depositAmount ?? 0) + amt } },
+      { by, type: 'Deposit', changes: [`Security deposit to collect at the handover: ${rs(depDue)} → ${rs(amt)}`] });
+  };
+  /** The deposit was recorded as taken, but the customer hasn't paid it yet: it becomes "due at the handover" */
+  const depositNotReceived = async () => {
+    const amt = b.depositAmount ?? 0;
+    if (!(await askConfirm(`Mark the ${rs(amt)} security deposit as NOT received yet? It is taken off the payments and shows as due at the handover (on the invoice too) until it is recorded with "Deposit received".`, { confirmLabel: 'Not received yet' }))) return;
+    const required = amt + depDue;
+    for (const p of (b.payments ?? []).filter((x) => x.kind === 'Deposit received' && x.amount > 0)) {
+      const err = correctPayment(b.id, p.id, 0, 'not received yet — to collect at the handover', by);
+      if (err) { toast.error('Not changed', err); return; }
+    }
+    const fresh = useStore.getState().bookings.find((x) => x.id === b.id) ?? b;
+    editBooking(b.id, { depositAmount: 0, depositType: 'cash', agreement: { ...(fresh.agreement ?? {}), depositRequired: required } },
+      { by, type: 'Deposit', changes: [`Security deposit ${rs(amt)} not received yet — ${rs(required)} to collect at the handover`] });
+  };
   const overpaid = bookingOverpaid(b);   // paid over the bill and not given back yet
   // the payment types this login may record (Permissions → Team → Payments & deposits)
   const kinds = PAYMENT_KINDS.filter((k) => (k === 'Payment' || k === 'Advance') ? parts.record : k === 'Refund' ? parts.refund : parts.deposit);
@@ -837,7 +869,10 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
       : <span className="text-amber-700" title="Not in any company account — set the usual account for this method in Company accounts">not assigned</span>;
   };
   const [dep, setDep] = useState({ returned: held, deduction: 0, method: 'Cash', notes: '' });
-  const [charge, setCharge] = useState({ kind: 'Traffic fine' as ChargeKind, amount: 0, date: today(), note: '' });
+  const [charge, setCharge] = useState({ kind: 'Traffic fine' as ChargeKind, amount: 0, date: today(), note: '', driverId: '', trip: 'delivery' as 'delivery' | 'collection',
+    collect: 'handover' as NonNullable<ExtraCharge['collect']>, method: 'Cash' });
+  const laterCharges = finalBillCharges(b);
+  const atPickup = Math.max(0, price.due - laterCharges) + depositDue(b);   // everything to collect at the handover
   // whole-trip km (breakdown replacements included); km entered later can top up what was already billed
   useBreakdownStore((s) => s.swaps);
   const trip = b.checklists?.return ? tripKmFor(b) : undefined;
@@ -1013,12 +1048,27 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
       <div className="grid gap-3 lg:grid-cols-2 items-start">
         <div className="space-y-3 min-w-0">
           <Card title="Security deposit" icon={ShieldCheck}>
+            {depDue > 0 && (
+              <div className="mb-3 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-900">
+                <p><b>{rs(depDue)} deposit due</b> — to collect at the handover{atPickup > depDue ? <> with the bill due {rs(atPickup - depDue)}: <b>{rs(atPickup)} in all</b></> : ''}{laterCharges > 0 ? <> ({rs(laterCharges)} of charges go on the final bill)</> : ''}.</p>
+                <p className="text-red-800/80 mt-0.5">When it is paid, record it above as "Deposit received".</p>
+              </div>
+            )}
+            {parts.deposit && b.status !== 'Completed' && b.status !== 'Cancelled' && (!b.depositType || b.depositType === 'cash') && (
+              <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-semibold">
+                <button type="button" className="text-brand-600 hover:underline" onClick={setDepositToCollect}>{depDue > 0 ? 'Change the deposit due' : 'Set a deposit to collect at the handover'}</button>
+                {held > 0 && !(b.depositReturned ?? 0) && !(b.depositDeduction ?? 0) && (
+                  <button type="button" className="text-navy-500 hover:text-red-600" onClick={depositNotReceived}>Deposit not received yet?</button>
+                )}
+              </div>
+            )}
             {!b.depositType ? <p className="text-sm text-navy-400">No deposit recorded.{parts.deposit && <> Use the payment form with "Deposit received" to add one.</>}</p> : (
               <>
                 <KV k="Type" v={b.depositType === 'cash' ? 'Cash' : b.depositType === 'vehicle' ? 'Vehicle' : 'Other'} />
                 {b.depositType === 'cash' ? (
                   <>
                     <KV k="Collected" v={rs(b.depositAmount ?? 0)} />
+                    {depDue > 0 && <KV k="Due at handover" v={rs(depDue)} warn />}
                     <KV k="Returned" v={rs(b.depositReturned ?? 0)} />
                     {depUsed > 0 && <KV k="Used for the bill" v={rs(depUsed)} />}
                   <KV k="Kept (deducted)" v={rs((b.depositDeduction ?? 0) - depUsed)} />
@@ -1064,6 +1114,17 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
                       {c.amount < 0 && <span className="mr-1.5 rounded bg-emerald-50 px-1 py-px text-[10px] font-semibold uppercase tracking-wide text-emerald-700 no-underline">Deduction</span>}
                       {l.label}
                       <span className="block text-xs text-navy-400 leading-snug">{[l.detail, fmtDate(c.date)].filter(Boolean).join(' · ')}</span>
+                      {c.status === 'Charged' && c.amount > 0 && (
+                        c.collect === 'paid'
+                          ? <span className="inline-block mt-0.5 rounded bg-emerald-50 px-1.5 py-px text-[10px] font-semibold text-emerald-700">Paid</span>
+                          : parts.charges && b.status !== 'Completed'
+                            ? <select className="mt-0.5 rounded border border-navy-100 bg-white px-1 py-px text-[11px] text-navy-600" value={c.collect ?? 'handover'} title="When the customer pays it"
+                                      onChange={(e) => { const v = e.target.value as 'handover' | 'final'; editBooking(b.id, { charges: (b.charges ?? []).map((x) => (x.id === c.id ? { ...x, collect: v } : x)) },
+                                        { by, type: 'Charge', changes: [`${l.label} ${rs(c.amount)}: ${v === 'final' ? 'on the final bill (at the return)' : 'collect at the handover'}`], quiet: true }); }}>
+                                <option value="handover">Collect at the handover</option><option value="final">On the final bill (at the return)</option>
+                              </select>
+                            : <span className="inline-block mt-0.5 rounded bg-navy-50 px-1.5 py-px text-[10px] font-semibold text-navy-600">{c.collect === 'final' ? 'Final bill' : 'At the handover'}</span>
+                      )}
                       {c.kind === 'Driver' && c.status === 'Charged' && (
                         <span className={`block text-xs leading-snug ${c.driverPaidOn ? 'text-emerald-700' : 'text-amber-700'}`}>
                           {c.driverName ?? 'Driver'} gets {rs(Math.round(c.driverPay ?? c.amount))} · {c.driverPaidOn ? `paid ${fmtDate(c.driverPaidOn)} (${c.driverPaidMethod ?? 'cash'})` : 'not paid yet (Drivers page)'}
@@ -1098,13 +1159,41 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
               </p>
             )}
             {parts.charges && <><div className="grid grid-cols-2 gap-2">
-              <select className="input !py-1.5 text-sm" value={charge.kind} onChange={(e) => setCharge((x) => ({ ...x, kind: e.target.value as ChargeKind }))}>{CHARGE_KINDS.map((k) => <option key={k}>{k}</option>)}</select>
+              <select className="input !py-1.5 text-sm" value={charge.kind} onChange={(e) => setCharge((x) => ({ ...x, kind: e.target.value as ChargeKind }))}>{CHARGE_KINDS.map((k) => <option key={k} value={k}>{chargeKindLabel(k)}</option>)}</select>
               <input className="input !py-1.5 text-sm" type="number" min="0" placeholder="Amount (Rs)" value={charge.amount || ''} onChange={(e) => setCharge((x) => ({ ...x, amount: Math.max(0, Number(e.target.value) || 0) }))} />
               <input className="input !py-1.5 text-sm" type="date" value={charge.date} onChange={(e) => setCharge((x) => ({ ...x, date: e.target.value }))} />
-              <input className="input !py-1.5 text-sm" placeholder="Details, e.g. Speeding fine Kandy" value={charge.note} onChange={(e) => setCharge((x) => ({ ...x, note: e.target.value }))} />
+              <input className="input !py-1.5 text-sm" placeholder={charge.kind === 'Driver' ? 'Where, e.g. Katunayake airport' : 'Details, e.g. Speeding fine Kandy'} value={charge.note} onChange={(e) => setCharge((x) => ({ ...x, note: e.target.value }))} />
+              <select className="input !py-1.5 text-sm" value={charge.collect} title="When the customer pays it" onChange={(e) => setCharge((x) => ({ ...x, collect: e.target.value as NonNullable<ExtraCharge['collect']> }))}>
+                <option value="handover">Collect at the handover</option>
+                <option value="paid">Paid now</option>
+                <option value="final">Add to the final bill (at the return)</option>
+              </select>
+              {charge.collect === 'paid'
+                ? <select className="input !py-1.5 text-sm" value={charge.method} title="How it was paid" onChange={(e) => setCharge((x) => ({ ...x, method: e.target.value }))}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select>
+                : <span />}
+              {charge.kind === 'Driver' && <>
+                <select className="input !py-1.5 text-sm" value={charge.trip} onChange={(e) => setCharge((x) => ({ ...x, trip: e.target.value as 'delivery' | 'collection' }))}>
+                  <option value="delivery">Taking the car to the customer</option><option value="collection">Bringing the car back</option>
+                </select>
+                <select className="input !py-1.5 text-sm" value={charge.driverId} onChange={(e) => setCharge((x) => ({ ...x, driverId: e.target.value }))}>
+                  <option value="">Driver — not decided yet</option>{drivers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </select>
+                <p className="col-span-2 text-[11px] text-navy-400">On the customer's bill now (so it is collected at the handover). With a driver chosen, it is also that driver's pay on the Drivers page.</p>
+              </>}
             </div>
             <button type="button" disabled={charge.amount <= 0} className={`${smallBtn} bg-navy-800 text-white mt-2 disabled:opacity-40`}
-                    onClick={() => { addCharge(b.id, { kind: charge.kind, amount: charge.amount, date: charge.date, note: charge.note.trim() || undefined, by }); setCharge((x) => ({ ...x, amount: 0, note: '' })); }}>
+                    onClick={() => {
+                      const d = charge.kind === 'Driver' ? drivers.find((x) => x.id === charge.driverId) : undefined;
+                      const note = charge.kind === 'Driver'
+                        ? `${d?.name ?? 'Driver'} — ${TRIP_LABEL[charge.trip].toLowerCase()}${charge.note.trim() ? ` (${charge.note.trim()})` : ''}`
+                        : charge.note.trim() || undefined;
+                      addCharge(b.id, { kind: charge.kind, amount: charge.amount, date: charge.date, note, by, collect: charge.collect,
+                        ...(charge.kind === 'Driver' ? { driverTrip: charge.trip, driverPay: charge.amount, ...(d ? { driverId: d.id, driverName: d.name } : {}) } : {}) });
+                      // paid now: the money goes in the payment log with it
+                      if (charge.collect === 'paid') recordPayment(b.id, { kind: 'Payment', amount: charge.amount, method: charge.method, by,
+                        note: `For: ${charge.kind === 'Driver' ? 'delivery / collection' : charge.kind.toLowerCase()}${note ? ` — ${note}` : ''}`, accountId: methodAccounts[charge.method] || undefined });
+                      setCharge((x) => ({ ...x, amount: 0, note: '' }));
+                    }}>
               <Plus size={12} /> Add to bill
             </button></>}
           </Card>
@@ -1287,12 +1376,12 @@ function ExchangeHistory({ b }: { b: Booking }) {
       <div className="space-y-3">
         {b.exchanges!.map((e) => (
           <div key={e.id} className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-sm space-y-1">
-            <p className="font-semibold text-navy-800">{fmtDateTime(e.at)} · {car(e.fromVehicleId)} → {car(e.toVehicleId)}</p>
+            <p className="font-semibold text-navy-800">{e.planned ? 'Planned for ' : ''}{fmtDateTime(e.at)} · {car(e.fromVehicleId)} → {car(e.toVehicleId)}</p>
             <p className="text-navy-600">{e.reason}{e.details ? ` — ${e.details}` : ''}</p>
-            <p className="text-xs text-navy-500">
+            {e.planned ? <p className="text-xs text-sky-700">Starts with {car(e.fromVehicleId)}; the readings are taken when the customer changes to the booked car.</p> : <p className="text-xs text-navy-500">
               Returned {e.returned.odometer.toLocaleString()} km{e.kmDriven !== undefined ? ` (${e.kmDriven.toLocaleString()} km driven)` : ''} · fuel {e.returned.fuel}
               {' · '}replacement out at {e.delivered.odometer.toLocaleString()} km · fuel {e.delivered.fuel}
-            </p>
+            </p>}
             {(e.returned.damage || e.damage) && (
               <p className="text-xs text-red-700">Damage: {e.returned.damage || e.damage?.description}{e.damage ? ` — paid by ${e.damage.payer === 'Undecided' ? 'not decided yet' : e.damage.payer.toLowerCase()}${e.damage.amount ? ` (${rs(e.damage.amount)})` : ''}` : ''}</p>
             )}
@@ -1303,7 +1392,7 @@ function ExchangeHistory({ b }: { b: Booking }) {
         <div className="rounded-lg bg-navy-50/60 divide-y divide-navy-100 text-sm">
           {legs.map((l, i) => (
             <div key={i} className="flex justify-between gap-3 px-3 py-2">
-              <span>{car(l.vehicleId)} · {ownerOf(l.vehicleId)} · {l.days} day{l.days === 1 ? '' : 's'}{i === legs.length - 1 ? ' (now)' : ''}</span>
+              <span>{car(l.vehicleId)} · {ownerOf(l.vehicleId)} · {l.days} day{l.days === 1 ? '' : 's'}{i === (pendingStartCar(b) ? (b.status === 'Ongoing' ? 0 : -1) : legs.length - 1) ? ' (now)' : ''}</span>
               <b>{rs(l.payout)}</b>
             </div>
           ))}

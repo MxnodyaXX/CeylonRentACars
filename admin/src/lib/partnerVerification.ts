@@ -5,6 +5,7 @@
    call ends with a verdict. Also: what is still missing before an application can be approved.
    ===================================================================== */
 import type { PartnerApplication } from '../types';
+import { PHOTOS_NEEDED, agreedPriceText } from './partnerFirstCall';
 
 export type QKind = 'yesno' | 'choice' | 'text' | 'date' | 'number';
 export interface Question {
@@ -66,8 +67,9 @@ export const SECTIONS: Section[] = [
     { id: 'emission', kind: 'yesno', flag: no, q: 'Is the emission test certificate valid?' },
   ] },
   { id: 'terms', title: 'Rental terms', intro: 'Agree how the car may be used so there are no surprises later.', questions: [
-    { id: 'lowestPrice', kind: 'number', required: true,
-      q: 'You asked {asking}. What is the lowest daily price you would accept?', hint: 'Our commission comes from the rental price — note the room to agree.' },
+    // the price itself is agreed on the first call (by the marketing manager) — here the owner only confirms it
+    { id: 'priceAgreed', kind: 'yesno', required: true, flag: no, detailsWhen: ['No'], detailsLabel: 'What does the owner say? (the first call will talk to them again)',
+      q: 'On our first call we agreed {agreedPrice}. Do you agree to this price?', hint: 'If not, don\'t argue the price — note what they said; it goes back to {firstCaller}.' },
     { id: 'use', kind: 'choice', required: true, options: ['Self-drive and with driver', 'With our driver only', 'Self-drive only'],
       q: 'May customers drive it themselves, or only with a driver?' },
     { id: 'areas', kind: 'choice', options: ['Anywhere in Sri Lanka', 'No hill country', 'Western Province only', 'Other'], detailsWhen: ['Other'], detailsLabel: 'Which limits?',
@@ -102,7 +104,9 @@ export const ALL_QUESTIONS = SECTIONS.flatMap((s) => s.questions);
 /** {name}, {nic}, {asking} in the wording → the applicant's details */
 export function fill(text: string, a: PartnerApplication) {
   const asking = [a.askingDaily && `Rs ${a.askingDaily.toLocaleString('en-LK')} a day`, a.askingMonthly && `Rs ${a.askingMonthly.toLocaleString('en-LK')} a month`].filter(Boolean).join(' / ') || 'a price';
-  return text.replace('{name}', a.name).replace('{nic}', a.nic).replace('{asking}', asking);
+  return text.replace('{name}', a.name).replace('{nic}', a.nic).replace('{asking}', asking)
+    .replace('{agreedPrice}', agreedPriceText(a) || 'the price we discussed')
+    .replace('{firstCaller}', a.firstCall?.decidedBy ?? 'the first call');
 }
 
 export interface Answer { value: string; details?: string }
@@ -113,11 +117,14 @@ export interface Verification {
   startedBy?: string;
   method?: string;
   answers: Record<string, Answer>;
-  section?: number;            // where the call got to (resume after a dropped call)
+  section?: number;            // where the call got to, by section (the first version)
+  step?: number;               // where the call got to, one question at a time (resume after a dropped call)
   finishedAt?: string;
   finishedBy?: string;
   verdict?: Verdict;
   summary?: string;
+  /** the WhatsApp message that asked the owner for the documents and photos */
+  docsRequest?: { at: string; by: string; items: string[] };
 }
 export const emptyVerification = (): Verification => ({ attempts: [], answers: {} });
 
@@ -127,21 +134,28 @@ export const flagged = (v: Verification | undefined) =>
 export const unanswered = (v: Verification | undefined, section?: Section) =>
   (section ? section.questions : ALL_QUESTIONS).filter((q) => q.required && !answered(v, q));
 
-export interface Missing { label: string; critical: boolean; where: 'call' | 'docs' | 'photos' | 'inspection' }
+export interface Missing { label: string; critical: boolean; where: 'firstcall' | 'call' | 'docs' | 'photos' | 'inspection' }
 
 /** What still stops approval (critical) or should be collected (not critical) */
 export function missingForApproval(a: PartnerApplication): Missing[] {
   if (a.status === 'Approved' || a.status === 'Rejected' || a.status === 'Withdrawn') return [];
   const v = a.verification;
   const out: Missing[] = [];
-  if (!v?.finishedAt) out.push({ label: v?.startedAt ? 'Finish the owner check call' : 'Owner check call', critical: true, where: 'call' });
+  // the first call's OK (applications from before the first call existed count it as given once the consultation started)
+  if (a.firstCall?.decision !== 'Interested' && !v?.startedAt) out.push({ label: 'First call', critical: true, where: 'firstcall' });
+  if (!v?.finishedAt) out.push({ label: v?.startedAt ? 'Finish the consultation' : 'Consultation', critical: true, where: 'call' });
   else if (v.verdict === 'Not verified — do not list') out.push({ label: 'Owner not verified', critical: true, where: 'call' });
+  if (v?.finishedAt && a.firstCall?.agreedDaily && v.answers.priceAgreed?.value !== 'Yes') {
+    out.push(v.answers.priceAgreed?.value === 'No'
+      ? { label: 'Owner did not agree to the price', critical: true, where: 'firstcall' }
+      : { label: 'Owner to confirm the price', critical: true, where: 'call' });
+  }
   if (a.inspection?.status !== 'Done') out.push({ label: 'Inspection', critical: true, where: 'inspection' });
   else if (a.inspection.result !== 'Passed') out.push({ label: a.inspection.result ? `Inspection: ${a.inspection.result.toLowerCase()}` : 'Inspection result', critical: true, where: 'inspection' });
   const doc = (k: keyof PartnerApplication['documents'], label: string, critical = true) => { if (!a.documents[k]) out.push({ label, critical, where: 'docs' }); };
   doc('cr', 'CR copy'); doc('nicFront', 'NIC front'); doc('nicBack', 'NIC back');
   doc('insurance', 'Insurance certificate'); doc('revenueLicence', 'Revenue licence');
-  if (a.photos.length < 4) out.push({ label: `Vehicle photos (${a.photos.length} of 4)`, critical: false, where: 'photos' });
+  if (a.photos.length < PHOTOS_NEEDED) out.push({ label: `Vehicle photos (${a.photos.length} of ${PHOTOS_NEEDED})`, critical: false, where: 'photos' });
   if (v?.finishedAt && !v.answers.bankAccount?.value) out.push({ label: 'Bank details for payouts', critical: false, where: 'call' });
   return out;
 }

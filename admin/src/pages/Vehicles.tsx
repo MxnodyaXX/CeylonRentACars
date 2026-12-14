@@ -27,9 +27,15 @@ import { Vehicle, VehicleStatus, WeddingDetails } from '../types';
 import { isInsuranceComplete, clearInsuranceReminder } from '../lib/insuranceReminder';
 import { vehicleMoney } from '../lib/revenue';
 import { VEHICLE_CATEGORIES, categoryLabel, guessCategory } from '../lib/vehicleCategory';
-import { askConfirm } from '../lib/dialog';
+import { askChoice, askConfirm } from '../lib/dialog';
+import { isOutOfUse, outOfUseText } from '../lib/vehicleStatus';
 
-const STATUS_OPTIONS: VehicleStatus[] = ['Available', 'Reserved', 'Ongoing', 'Maintenance'];
+const STATUS_OPTIONS: VehicleStatus[] = ['Available', 'Reserved', 'Ongoing', 'Maintenance', 'Service', 'Not available'];
+const STATUS_HINT: Partial<Record<VehicleStatus, string>> = {
+  Maintenance: 'Being repaired — can’t be booked until it’s set back to Available.',
+  Service: 'In for its service — can’t be booked until it’s set back to Available.',
+  'Not available': 'Kept off for now (the owner has it, papers, …) — can’t be booked until it’s set back to Available.',
+};
 const FUEL_TYPES    = ['Petrol', 'Diesel', 'Hybrid', 'Electric', 'CNG'];
 const TRANSMISSIONS = ['Manual', 'Automatic', 'CVT', 'Semi-Automatic'];
 const MAX_HEROES = 3;   // hero images per vehicle — the admin picks which one the website shows
@@ -355,11 +361,30 @@ export default function Vehicles() {
       toast.error('Vehicle type missing', 'Choose Economy, Sedan, Hybrid, SUV, Luxury or Van.');
       return;
     }
+    // taken out of use (or back in use): should the website still show it?
+    let webHidden = !!form.webHidden;
+    const wasOut = modal === 'edit' && isOutOfUse(selected?.status);
+    if (isOutOfUse(form.status) && !wasOut) {
+      const name = `${form.brand} ${form.model}`.trim() || 'this car';
+      const pick = await askChoice(`${name} will be marked ${outOfUseText(form.status)} — it can't be booked until it's set back to Available. Should the website still show it?`, {
+        title: 'Show it on the website?',
+        preferred: webHidden ? 'hide' : 'show',
+        options: [
+          { value: 'show', label: 'Keep it on the website', sub: 'Listed as “Not available right now” — customers can still see it and ask' },
+          { value: 'hide', label: 'Hide it from the website', sub: 'Off every page of the website until you show it again' },
+        ],
+      });
+      if (pick === null) return;
+      webHidden = pick === 'hide';
+    } else if (!isOutOfUse(form.status) && wasOut && webHidden) {
+      webHidden = !(await askConfirm(`${form.brand} ${form.model} is back in use. Show it on the website again?`, { title: 'Show it on the website?', confirmLabel: 'Show it again', cancelLabel: 'Keep it hidden' }));
+    }
+    const formNext = { ...form, webHidden };
     setUploading(true);
     try {
       let vehicleId: string;
       if (modal === 'add') {
-        vehicleId = addVehicle({ ...form, ownerTerms: termsNext, ownerShare: shareNext });
+        vehicleId = addVehicle({ ...formNext, ownerTerms: termsNext, ownerShare: shareNext });
       } else {
         vehicleId = selected!.id;
       }
@@ -438,13 +463,15 @@ export default function Vehicles() {
 
       if (modal === 'edit') {
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        const { imageUrl, imageUrls, heroImageUrl, heroImages: _h, photoUrls: _p, ...details } = form as Vehicle;
+        const { imageUrl, imageUrls, heroImageUrl, heroImages: _h, photoUrls: _p, ...details } = formNext as Vehicle;
         // Only send the spec fields if they changed (keeps edits working before website.sql adds them)
         if (details.fuelEfficiency === (selected?.fuelEfficiency ?? undefined)) delete details.fuelEfficiency;
         if (details.tankCapacity === (selected?.tankCapacity ?? undefined)) delete details.tankCapacity;
         if ((details.hillSuitable ?? null) === (selected?.hillSuitable ?? null)) delete details.hillSuitable;
         // the wedding fields too (keeps edits working before 20_wedding_vehicles.sql adds them)
         if (!!details.weddingOnly === !!selected?.weddingOnly) delete details.weddingOnly;
+        // only when it changed (keeps edits working before 41_vehicle_web_hidden.sql adds it)
+        if (!!details.webHidden === !!selected?.webHidden) delete details.webHidden;
         if (JSON.stringify(details.wedding ?? null) === JSON.stringify(selected?.wedding ?? null)) delete details.wedding;
         delete details.weddingStage;   // set on the Website page, not here
         // how the owner is paid: only when it changed (keeps edits working before 21_owner_fixed_terms.sql adds it)
@@ -537,7 +564,7 @@ export default function Vehicles() {
               }}
             />
             {/* Badges */}
-            <div className="absolute top-2 right-2 z-10"><StatusBadge status={v.status} /></div>
+            <div className="absolute top-2 right-2 z-10 flex flex-col items-end gap-1"><StatusBadge status={v.status} />{v.webHidden && <span className="rounded-full bg-slate-800/80 text-white text-[10px] font-semibold px-2 py-0.5" title="Not shown on the website">Hidden from website</span>}</div>
             {!mine && (
               <div className="absolute top-2 left-2 z-10">
                 <span className="text-[10px] bg-navy-700/70 text-white px-2 py-0.5 rounded-full">View only</span>
@@ -564,7 +591,7 @@ export default function Vehicles() {
               ${mine && can('canEditVehicle') && supabaseEnabled ? 'cursor-pointer hover:bg-navy-100/60 hover:ring-navy-300 transition-colors' : ''}`}
             onClick={(e) => { if (mine && can('canEditVehicle') && supabaseEnabled) triggerCardUpload(v.id, e); }}
           >
-            <div className="absolute top-2 right-2 z-10"><StatusBadge status={v.status} /></div>
+            <div className="absolute top-2 right-2 z-10 flex flex-col items-end gap-1"><StatusBadge status={v.status} />{v.webHidden && <span className="rounded-full bg-slate-800/80 text-white text-[10px] font-semibold px-2 py-0.5" title="Not shown on the website">Hidden from website</span>}</div>
             {!mine && (
               <div className="absolute top-2 left-2 z-10">
                 <span className="text-[10px] bg-navy-700/70 text-white px-2 py-0.5 rounded-full">View only</span>
@@ -949,6 +976,18 @@ export default function Vehicles() {
                 {modal === 'edit' && selected && breakdowns.activeHold(selected.id) && (
                   <p className="text-[11px] text-red-600 mt-1">Under maintenance (breakdown {breakdowns.activeHold(selected.id)!.ref}) — returns to service only through “Mark vehicle as ready” on that breakdown.</p>
                 )}
+                {STATUS_HINT[form.status] && !(modal === 'edit' && selected && breakdowns.activeHold(selected.id)) && (
+                  <p className="text-[11px] text-navy-400 mt-1">{STATUS_HINT[form.status]}</p>
+                )}
+              </Field>
+              <Field label="Website">
+                <label className="flex items-start gap-2.5 rounded-xl border border-navy-100 px-3 py-2.5 cursor-pointer">
+                  <input type="checkbox" className="mt-0.5 accent-navy-700" checked={!form.webHidden} onChange={(e) => set('webHidden', !e.target.checked)} />
+                  <span className="text-sm text-navy-700">
+                    Show on the website
+                    <span className="block text-[11px] text-navy-400">{form.webHidden ? 'Hidden from every page of the website.' : isOutOfUse(form.status) ? 'Listed as “Not available right now”.' : 'Listed on the website as usual.'}</span>
+                  </span>
+                </label>
               </Field>
             </div>
           </Section>

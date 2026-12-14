@@ -44,6 +44,8 @@ export const SETTINGS: SettingEntry[] = [
   // design / wording
   { title: 'Agreement design', where: 'Settings → Documents', to: '/agreement-design',
     keywords: 'rental agreement printed layout logo design form template' },
+  { title: 'Agreement documents (owners, drivers, renters)', where: 'Settings → Documents', to: '/agreement-documents',
+    keywords: 'word docx agreement owner driver renter customer contract edit wording print' },
   { title: 'Invoice design', where: 'Settings → Documents', to: '/invoice-design',
     keywords: 'invoice receipt bill printed layout logo design template' },
   { title: 'Documents (agreements, invoices, receipts)', where: 'Settings → Documents', to: '/settings#set-documents',

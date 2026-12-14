@@ -1,4 +1,4 @@
-export type VehicleStatus = 'Available' | 'Reserved' | 'Ongoing' | 'Maintenance';
+export type VehicleStatus = 'Available' | 'Reserved' | 'Ongoing' | 'Maintenance' | 'Service' | 'Not available';
 
 export interface Customer {
   id: string;
@@ -59,6 +59,7 @@ export interface Vehicle {
   webPrice?: number;
   webWedding?: boolean;             // shown on the website's Wedding Cars page
   weddingOnly?: boolean;            // a wedding car only: not rented out, kept off the website's rental pages
+  webHidden?: boolean;              // kept off every website page (asked when the car is taken out of use) — vehicles.web_hidden, security/41
   wedding?: WeddingDetails | null;  // its wedding hire terms (wedding cars)
   weddingStage?: import('../lib/weddingStage').WeddingStage | null;   // its place on that page's podium (null = automatic)
   ownerTerms?: OwnerTerms | null;   // a fixed amount to the owner instead of a share of each rental (vehicles.owner_terms)
@@ -173,6 +174,8 @@ export interface PartnerApplication {
   inspection?: PartnerInspection;
   /** the owner check call — questions and answers (lib/partnerVerification.ts) */
   verification?: import('../lib/partnerVerification').Verification;
+  /** the marketing first call — how the owner responded, and the OK (lib/partnerFirstCall.ts) */
+  firstCall?: import('../lib/partnerFirstCall').FirstCall;
   agreedDaily?: number;
   agreedMonthly?: number;
   commissionRate?: number;
@@ -508,6 +511,11 @@ export interface VehicleExchange {
   kmDriven?: number;          // old car: returned − pickup odometer
   damage?: { description: string; payer: DamagePayer; amount?: number };
   compensation?: { amount: number; paidBy: 'Customer' | 'Company' };   // old car owner's lost days
+  /** planned before the trip: the customer starts with fromVehicleId (the booked car is busy / not ready)
+   *  and changes to the booked car at `at`. The readings are filled in when the change is done. */
+  planned?: boolean;
+  /** planned start: the stand-in's daily rate (what its owner earns per day) */
+  rate?: number;
 }
 
 export interface ExtraCharge {
@@ -531,6 +539,9 @@ export interface ExtraCharge {
   driverPaidOn?: string;      // yyyy-MM-dd
   driverPaidMethod?: string;
   driverPaidBy?: string;
+  /** when the customer pays it: paid when it was added (a payment was recorded with it) / at the handover (the default) /
+   *  on the final bill, at the return — then it is not part of what is collected at the handover */
+  collect?: 'paid' | 'handover' | 'final';
 }
 
 export interface RentalAgreement {
@@ -541,6 +552,8 @@ export interface RentalAgreement {
   allowedArea?: string;   // e.g. "Sri Lanka only — no off-road"
   fuelPolicy?: string;    // e.g. "Full to full"
   lateReturnPolicy?: string;
+  /** the cash security deposit agreed for this rental — what is not received yet (depositAmount) is still to collect, at the handover */
+  depositRequired?: number;
 }
 
 export interface ActivityEntry {
@@ -966,6 +979,16 @@ export interface AppState {
   chargeOwner: (bookingId: string, vehicleId: string, amount: number, reason: string, by: string) => { adjustmentId?: string; owedId?: string; fromPayout: number; owed: number; error?: string };
   /** Mid-trip vehicle exchange — returns an error message, or null when done */
   exchangeVehicle: (bookingId: string, x: ExchangeInput) => string | null;
+  /** Confirmed booking: start with stand-in cars, each until its date, then the booked car.
+   *  A step's vehicleId may be '' (decide the car later). */
+  planStartCar: (bookingId: string, x: { steps: { vehicleId: string; until: string }[]; reason: string; by: string }) => string | null;
+  /** choose the car for a planned part that was left to decide later */
+  assignStartCar: (bookingId: string, exchangeId: string, vehicleId: string, by: string) => string | null;
+  /** move a planned car change to another time (the owners' split follows) */
+  moveStartCarDate: (bookingId: string, exchangeId: string, at: string, by: string) => string | null;
+  cancelStartCar: (bookingId: string, by: string) => string | null;
+  /** the planned change to the booked car has happened */
+  completeStartCar: (bookingId: string, x: { at: string; by: string; location?: string; returned: { odometer: number; fuel: string; damage?: string }; delivered: { odometer: number; fuel: string } }) => string | null;
   /** Collect what is still owed on a booking's credit (logged as a payment) and close it */
   settleCredit: (bookingId: string, by?: string, method?: string) => void;
   /** The balance was recorded as credit by mistake — remove the credit (logged in the history) */

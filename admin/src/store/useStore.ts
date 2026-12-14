@@ -7,11 +7,12 @@ import { db, dbFetchAll } from '../lib/db';
 import { resolveReferralFee } from '../lib/referral';
 import { companyShareOf, setVehicleLookup, shareBaseOf } from '../lib/companyShare';
 import { blocksAvailability, bookingStartMs, bookingEndMs, rangesOverlap } from '../lib/availability';
-import { legsOf, mainCommission, payoutRowFor, previewExchange } from '../lib/exchange';
+import { carNow, legsOf, mainCommission, payoutRowFor, pendingStartCar, planMoney, previewExchange } from '../lib/exchange';
 import { sendSms, smsTemplates, ADMIN_PHONE } from '../lib/sms';
 import { isTransferMethod } from '../lib/smsTemplates';
 import { fixedTermsOn } from '../lib/ownerTerms';
 import { toast } from './useToast';
+import { isOutOfUse, outOfUseText } from '../lib/vehicleStatus';
 
 // One clear message (not one per row) when the website columns are missing in Supabase
 let lastListingErrorAt = 0;
@@ -58,13 +59,14 @@ export const breakdownHooks: {
 
 /** Why a car can't take these dates — the same rules as isVehicleAvailable, but saying which one hit. */
 export type UnavailableReason =
-  | { kind: 'maintenance' }
+  | { kind: 'maintenance'; status: Vehicle['status'] }   // out of use: Maintenance / Service / Not available
   | { kind: 'breakdown'; booking: Booking; ref: string; fromMs: number; untilMs: number }
   | { kind: 'booking'; booking: Booking; fromMs: number; untilMs: number; viaExchange: boolean };
 
 export function unavailableReason(vehicleId: string, startDate: string, endDate: string, startTime?: string, endTime?: string): UnavailableReason | null {
   const { bookings, vehicles } = useStore.getState();
-  if (vehicles.find((v) => v.id === vehicleId)?.status === 'Maintenance') return { kind: 'maintenance' };
+  const out = vehicles.find((v) => v.id === vehicleId)?.status;
+  if (isOutOfUse(out)) return { kind: 'maintenance', status: out! };
   const candStart = bookingStartMs({ startDate, startTime });
   const candEnd   = bookingEndMs({ endDate, endTime });
   for (const b of bookings) {
@@ -85,9 +87,28 @@ const enteredByMe = (): Partial<Booking> => {
   const me = useAuthStore.getState().currentUser;
   return me?.role === 'owner' && me.ownerId ? { enteredByOwner: me.ownerId } : {};
 };
-const keepMaintenance = (vehicleId: string, next: Vehicle['status']): Vehicle['status'] =>
-  useStore.getState().vehicles.find((v) => v.id === vehicleId)?.status === 'Maintenance' ? 'Maintenance' : next;
-const underMaintenance = (vehicleId: string) => useStore.getState().vehicles.find((v) => v.id === vehicleId)?.status === 'Maintenance';
+/** a car taken out of use by hand (Maintenance / Service / Not available) stays so until it is set back to Available */
+const keepMaintenance = (vehicleId: string, next: Vehicle['status']): Vehicle['status'] => {
+  const cur = useStore.getState().vehicles.find((v) => v.id === vehicleId)?.status;
+  return isOutOfUse(cur) ? cur! : next;
+};
+/** Owners' totals rebuilt from their commission rows (the record of what they earn) — as "Recalculate statistics" does */
+function ownerTotalsFor(ownerIds: (string | undefined)[], commissions: Commission[], bookings: Booking[], owners: Owner[]) {
+  const liveIds = new Set(bookings.filter((v) => v.status !== 'Cancelled').map((v) => v.id));
+  const out: Record<string, Partial<Owner>> = {};
+  new Set(ownerIds.filter(Boolean) as string[]).forEach((oid) => {
+    const mine = commissions.filter((c) => c.ownerId === oid && liveIds.has(c.bookingId));
+    const name = owners.find((o) => o.id === oid)?.name.trim().toLowerCase();
+    const referrals = bookings.filter((v) => liveIds.has(v.id) && (v.referralFee ?? 0) > 0 && v.referral && v.referral.trim().toLowerCase() === name);
+    out[oid] = {
+      totalEarnings: mine.reduce((sum, c) => sum + c.ownerPayout, 0) + referrals.reduce((sum, v) => sum + (v.referralFee ?? 0), 0),
+      pendingPayout: mine.filter((c) => c.status !== 'Paid').reduce((sum, c) => sum + c.ownerPayout, 0)
+        + referrals.filter((v) => !v.referralPaid).reduce((sum, v) => sum + (v.referralFee ?? 0), 0),
+    };
+  });
+  return out;
+}
+const underMaintenance = (vehicleId: string) => isOutOfUse(useStore.getState().vehicles.find((v) => v.id === vehicleId)?.status);
 // One toast per distinct error, not one per row (e.g. "mark all read" on 40 notifications)
 let lastDbError = { msg: '', at: 0 };
 export function reportDbError(err: unknown, what = 'Failed to save changes to the database.') {
@@ -113,6 +134,79 @@ const sync = (fn: () => PromiseLike<unknown>) => {
     Promise.resolve(fn()).then(ok).catch((err) => reportDbError(err, ''));
   }
 };
+
+/**
+ * Save a change to a booking's cars (planned start cars / their changes) and make the money follow:
+ * one commission row per car part (the last part is the main row), vehicle revenue and owners' totals.
+ * Refuses when a row whose amount would change is already marked paid.
+ */
+function commitLegs(b: Booking, bookingChanges: Partial<Booking>, extra: { vehicles?: Record<string, Partial<Vehicle>>; handovers?: VehicleHandover[] } = {}): string | null {
+  const s = useStore.getState();
+  const next: Booking = { ...b, ...bookingChanges };
+  const before = legsOf(b), after = legsOf(next);
+  const ownerOf = (vid: string) => s.vehicles.find((v) => v.id === vid)?.ownerId ?? '';
+  const comm = mainCommission(s.commissions, b);
+  const updates: Record<string, Partial<Commission>> = {};
+  const inserts: Commission[] = [];
+  const owners = new Set<string>();
+  for (let i = 0; i < after.length; i++) {
+    const l = after[i];
+    const isMain = i === after.length - 1;
+    if (!l.vehicleId) continue;                        // a car not chosen yet earns nothing
+    const id = isMain ? comm?.id : l.commissionId;
+    const row = id ? s.commissions.find((c) => c.id === id) : undefined;
+    const vals = { vehicleId: l.vehicleId, ownerId: ownerOf(l.vehicleId), totalIncome: l.revenue, ownerPayout: l.payout };
+    owners.add(vals.ownerId);
+    if (row) {
+      if (row.totalIncome === vals.totalIncome && row.ownerPayout === vals.ownerPayout && row.vehicleId === vals.vehicleId) continue;
+      if (row.status === 'Paid') return 'An owner payout on this booking is already marked paid — change it in Commissions first.';
+      updates[row.id] = vals; owners.add(row.ownerId);
+    } else {
+      inserts.push({ id: isMain ? uid() : l.commissionId!, bookingId: b.id, referral: b.referral ?? 'Direct', commissionRate: 0, commissionAmount: 0,
+        coordinatorFee: isMain ? b.referralFee ?? 0 : 0, status: 'Pending', createdAt: now(), ...vals });
+    }
+  }
+  // parts that are gone (a removed plan): their rows are kept at nothing — rows are never deleted
+  const kept = new Set(after.map((l) => l.commissionId).filter(Boolean));
+  for (const l of before) {
+    if (!l.commissionId || kept.has(l.commissionId)) continue;
+    const row = s.commissions.find((c) => c.id === l.commissionId);
+    if (!row || (!row.totalIncome && !row.ownerPayout)) continue;
+    if (row.status === 'Paid') return 'An owner payout on this booking is already marked paid — change it in Commissions first.';
+    updates[row.id] = { totalIncome: 0, ownerPayout: 0 }; owners.add(row.ownerId);
+  }
+  const commissions = [...s.commissions.map((c) => (updates[c.id] ? { ...c, ...updates[c.id] } : c)), ...inserts];
+  const bookingsAfter = s.bookings.map((v) => (v.id === b.id ? next : v));
+  const ownerUpdates = ownerTotalsFor([...owners], commissions, bookingsAfter, s.owners);
+
+  // vehicles: revenue follows each car's share; a car new to the booking counts one more rental
+  const sum = (legs: typeof after) => legs.reduce<Record<string, number>>((m, l) => { if (l.vehicleId) m[l.vehicleId] = (m[l.vehicleId] ?? 0) + l.revenue; return m; }, {});
+  const rb = sum(before), ra = sum(after);
+  const vUpd: Record<string, Partial<Vehicle>> = {};
+  new Set([...Object.keys(rb), ...Object.keys(ra)]).forEach((vid) => {
+    const v = s.vehicles.find((y) => y.id === vid);
+    if (!v) return;
+    const dRev = (ra[vid] ?? 0) - (rb[vid] ?? 0);
+    const dCount = (vid in ra ? 1 : 0) - (vid in rb ? 1 : 0);
+    if (dRev || dCount) vUpd[vid] = { ...(dRev ? { revenue: Math.max(0, v.revenue + dRev) } : {}), ...(dCount ? { rentCount: Math.max(0, v.rentCount + dCount) } : {}) };
+  });
+  Object.entries(extra.vehicles ?? {}).forEach(([vid, u]) => { vUpd[vid] = { ...(vUpd[vid] ?? {}), ...u }; });
+
+  useStore.setState((st) => ({
+    bookings: st.bookings.map((v) => (v.id === b.id ? { ...v, ...bookingChanges } : v)),
+    commissions: [...st.commissions.map((c) => (updates[c.id] ? { ...c, ...updates[c.id] } : c)), ...inserts],
+    vehicles: st.vehicles.map((v) => (vUpd[v.id] ? { ...v, ...vUpd[v.id] } : v)),
+    owners: st.owners.map((o) => (ownerUpdates[o.id] ? { ...o, ...ownerUpdates[o.id] } : o)),
+    handovers: extra.handovers?.length ? [...st.handovers, ...extra.handovers] : st.handovers,
+  }));
+  sync(() => db.updateBooking(b.id, bookingChanges));
+  Object.entries(updates).forEach(([id, u]) => sync(() => db.updateCommission(id, u)));
+  inserts.forEach((c) => sync(() => db.insertCommission(c)));
+  Object.entries(vUpd).forEach(([vid, u]) => sync(() => db.updateVehicle(vid, u)));
+  Object.entries(ownerUpdates).forEach(([oid, u]) => sync(() => db.updateOwner(oid, u)));
+  (extra.handovers ?? []).forEach((h) => sync(() => db.insertHandover(h)));
+  return null;
+}
 
 /*
  * "Rental completed" text to the customer, whichever way the booking is completed (Complete rental form,
@@ -614,17 +708,18 @@ export const useStore = create<AppState>()(
       startBooking: (id) => {
         const booking = get().bookings.find((b) => b.id === id);
         if (!booking) return;
-        if (underMaintenance(booking.vehicleId)) {
+        const car = carNow(booking);   // a stand-in when the booking starts with another car
+        if (underMaintenance(car)) {
           toast.error('Vehicle under maintenance', 'It is not cleared for rental — swap the vehicle or confirm it ready from its breakdown first.');
           return;
         }
         set((s) => ({
           bookings: s.bookings.map((b) => b.id === id ? { ...b, status: 'Ongoing' as const } : b),
-          vehicles: s.vehicles.map((v) => v.id === booking.vehicleId ? { ...v, status: 'Ongoing' as const } : v),
+          vehicles: s.vehicles.map((v) => v.id === car ? { ...v, status: 'Ongoing' as const } : v),
         }));
         if (supabaseEnabled) {
           sync(() => db.updateBooking(id, { status: 'Ongoing' }));
-          sync(() => db.updateVehicle(booking.vehicleId, { status: 'Ongoing' }));
+          sync(() => db.updateVehicle(car, { status: 'Ongoing' }));
         }
         toast.success('Rental started', `${booking.customerName}'s vehicle is now on rent.`);
       },
@@ -634,6 +729,7 @@ export const useStore = create<AppState>()(
         if (!booking) return;
         const swapNote = breakdownHooks.activeSwapNote?.(id);
         if (swapNote) { toast.error('Breakdown replacement still out', swapNote); return; }
+        if (pendingStartCar(booking)) { toast.error('Change to the booked car first', 'This rental started with another car — record the change to the booked car (or end the plan) before closing it.'); return; }
         const afterComplete = keepMaintenance(booking.vehicleId, 'Available');
         set((s) => ({
           bookings: s.bookings.map((b) => b.id === id ? { ...b, status: 'Completed' as const } : b),
@@ -1184,7 +1280,7 @@ export const useStore = create<AppState>()(
         const bookings = s.bookings.map((b) => (b.id === id ? next : b));
         // Vehicle status follows its live bookings (a vehicle in maintenance stays there)
         const statusFor = (v: Vehicle): Vehicle['status'] =>
-          v.status === 'Maintenance' ? v.status
+          isOutOfUse(v.status) ? v.status
             : bookings.some((b) => b.vehicleId === v.id && b.status === 'Ongoing') ? 'Ongoing'
             : bookings.some((b) => b.vehicleId === v.id && b.status === 'Confirmed') ? 'Reserved'
             : 'Available';
@@ -1641,6 +1737,7 @@ export const useStore = create<AppState>()(
         if (b.status !== 'Ongoing') return 'Only a rental in progress can have its vehicle exchanged.';
         const swapNote = breakdownHooks.activeSwapNote?.(bookingId);
         if (swapNote) return swapNote;
+        if (pendingStartCar(b)) return 'This rental started with another car — record the change to the booked car first.';
         if (x.toVehicleId === b.vehicleId) return 'Choose a different vehicle.';
         const from = s.vehicles.find((v) => v.id === b.vehicleId);
         const to = s.vehicles.find((v) => v.id === x.toVehicleId);
@@ -1731,7 +1828,7 @@ export const useStore = create<AppState>()(
 
         // vehicles: revenue follows each car's share; old car to maintenance (or free), new car on the trip
         const fromUpdates: Partial<Vehicle> = {
-          revenue: Math.max(0, from.revenue - curBefore.revenue + p.fromRevenue), status: from.status === 'Maintenance' ? 'Maintenance' : x.oldCarTo,
+          revenue: Math.max(0, from.revenue - curBefore.revenue + p.fromRevenue), status: isOutOfUse(from.status) ? from.status : x.oldCarTo,
           ...(x.returned.odometer > (from.mileage ?? 0) ? { mileage: x.returned.odometer } : {}),
         };
         const toUpdates: Partial<Vehicle> = {
@@ -1773,22 +1870,219 @@ export const useStore = create<AppState>()(
         return null;
       },
 
+      planStartCar: (bookingId, x) => {
+        const s = get();
+        const b = s.bookings.find((v) => v.id === bookingId);
+        if (!b) return 'Booking not found.';
+        if (b.status !== 'Confirmed') return 'Only a booking that has not started yet can start with another car — use Exchange vehicle once it is on rent.';
+        if (b.exchanges?.length) return 'This booking already has a vehicle change.';
+        if (!x.reason.trim()) return 'Give a reason.';
+        const steps = x.steps;
+        if (!steps.length || !steps[0].vehicleId) return 'Choose the car to start with.';
+        const booked = s.vehicles.find((v) => v.id === b.vehicleId);
+        if (!booked) return 'Vehicle not found.';
+        const label = (v: Vehicle) => `${v.brand} ${v.model} (${v.vehicleNumber})`;
+        const startMs = bookingStartMs(b), endMs = bookingEndMs(b);
+        const local = (ms: number) => { const d = new Date(ms); return { date: d.toLocaleDateString('en-CA'), time: d.toTimeString().slice(0, 5) }; };
+        let prevMs = startMs;
+        for (const st of steps) {
+          const ms = new Date(st.until).getTime();
+          if (!(ms > prevMs && ms < endMs)) return 'Each change must be after the one before it and before the end of the booking.';
+          if (st.vehicleId) {
+            if (st.vehicleId === b.vehicleId) return 'The start car must be a different vehicle.';
+            const v = s.vehicles.find((y) => y.id === st.vehicleId);
+            if (!v) return 'Vehicle not found.';
+            if (isOutOfUse(v.status)) return `${v.brand} ${v.model} is ${outOfUseText(v.status)}.`;
+            const a = local(prevMs), z = local(ms);
+            if (!get().isVehicleAvailable(v.id, a.date, z.date, b.id, a.time, z.time)) return `${label(v)} is not free for its part of the trip.`;
+          }
+          prevMs = ms;
+        }
+        // the booked car must be free from the last change (it may be out with another customer until then)
+        const a = local(prevMs);
+        if (!get().isVehicleAvailable(booked.id, a.date, b.endDate, b.id, a.time, b.endTime)) return `${label(booked)} is busy after that time — choose a later date for it.`;
+
+        const comm = mainCommission(s.commissions, b);
+        const rateOf = (vid: string) => s.vehicles.find((v) => v.id === vid)?.dailyRent ?? 0;
+        const money = planMoney(b, steps.map((st) => ({ at: st.until, rate: st.vehicleId ? rateOf(st.vehicleId) : 0 })), comm?.ownerPayout);
+        const exchanges: VehicleExchange[] = steps.map((st, i) => ({
+          id: uid(), at: st.until, by: x.by, fromVehicleId: st.vehicleId, toVehicleId: steps[i + 1]?.vehicleId ?? b.vehicleId,
+          fromDays: money.parts[i].days, fromRevenue: money.parts[i].revenue, fromPayout: money.parts[i].payout, toRate: money.toRate,
+          rate: st.vehicleId ? rateOf(st.vehicleId) : 0, commissionId: uid(), reason: x.reason.trim(), planned: true,
+          returned: { odometer: 0, fuel: '' }, delivered: { odometer: 0, fuel: '' },
+        }));
+        const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+        const carName = (vid: string) => { const v = s.vehicles.find((y) => y.id === vid); return v ? label(v) : 'a car to be decided'; };
+        const text = `Starts with ${steps.map((st) => `${carName(st.vehicleId)} until ${when(st.until)}`).join(', then ')}, then ${label(booked)} — ${x.reason.trim()}`;
+        const err = commitLegs(b, { exchanges, activity: [...(b.activity ?? []), { at: now(), by: x.by, type: 'Swapped' as const, text }] });
+        if (err) return err;
+        toast.success('Start car set', `${b.customerName} starts with ${carName(steps[0].vehicleId)}; ${booked.vehicleNumber} from ${when(steps[steps.length - 1].until)}.`);
+        return null;
+      },
+
+      assignStartCar: (bookingId, exchangeId, vehicleId, by) => {
+        const s = get();
+        const b = s.bookings.find((v) => v.id === bookingId);
+        if (!b) return 'Booking not found.';
+        const exs = b.exchanges ?? [];
+        const i = exs.findIndex((e) => e.id === exchangeId);
+        const ex = exs[i];
+        if (!ex?.planned) return 'That part of the trip is already done.';
+        if (b.status === 'Ongoing' && pendingStartCar(b)?.id === ex.id && ex.fromVehicleId) return 'The customer already has this car.';
+        const v = s.vehicles.find((y) => y.id === vehicleId);
+        if (!v) return 'Choose a vehicle.';
+        if (vehicleId === b.vehicleId) return `That is the booked car — move its date instead.`;
+        const fromIso = i === 0 ? undefined : exs[i - 1].at;
+        const from = fromIso ? new Date(fromIso) : null, to = new Date(ex.at);
+        const fd = from ? from.toLocaleDateString('en-CA') : b.startDate, ft = from ? from.toTimeString().slice(0, 5) : b.startTime;
+        if (!get().isVehicleAvailable(vehicleId, fd, to.toLocaleDateString('en-CA'), b.id, ft, to.toTimeString().slice(0, 5))) return `${v.brand} ${v.model} is not free for that part of the trip.`;
+        const nextExs = exs.map((e, k) => (k === i ? { ...e, fromVehicleId: vehicleId, rate: v.dailyRent, fromPayout: Math.round(v.dailyRent * e.fromDays) }
+          : k === i - 1 ? { ...e, toVehicleId: vehicleId } : e));
+        const text = `${v.brand} ${v.model} (${v.vehicleNumber}) chosen for ${fromIso ? new Date(fromIso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'the start'} → ${to.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+        const err = commitLegs(b, { exchanges: nextExs, activity: [...(b.activity ?? []), { at: now(), by, type: 'Swapped' as const, text }] });
+        if (err) return err;
+        toast.success('Car chosen', text);
+        return null;
+      },
+
+      moveStartCarDate: (bookingId, exchangeId, at, by) => {
+        const s = get();
+        const b = s.bookings.find((v) => v.id === bookingId);
+        if (!b) return 'Booking not found.';
+        const exs = b.exchanges ?? [];
+        const i = exs.findIndex((e) => e.id === exchangeId);
+        const ex = exs[i];
+        if (!ex?.planned) return 'That change is already done.';
+        const ms = new Date(at).getTime();
+        if (Number.isNaN(ms)) return 'Choose a date and time.';
+        const prevMs = i === 0 ? bookingStartMs(b) : new Date(exs[i - 1].at).getTime();
+        const nextEx = exs[i + 1];
+        const limitMs = nextEx ? new Date(nextEx.at).getTime() : bookingEndMs(b);
+        if (!(ms > prevMs && ms < limitMs)) return nextEx ? 'The date must be between the changes before and after it.' : 'The date must be after the change before it and before the end of the booking.';
+        const local = (t: number) => { const d = new Date(t); return { date: d.toLocaleDateString('en-CA'), time: d.toTimeString().slice(0, 5) }; };
+        const label = (vid: string) => { const v = s.vehicles.find((y) => y.id === vid); return v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : ''; };
+        // the car before must stay free until the new time, the car after must be free from it
+        if (ex.fromVehicleId) {
+          const a = local(prevMs), z = local(ms);
+          if (!get().isVehicleAvailable(ex.fromVehicleId, a.date, z.date, b.id, a.time, z.time)) return `${label(ex.fromVehicleId)} is not free until then.`;
+        }
+        const nextCar = nextEx?.planned ? nextEx.fromVehicleId : b.vehicleId;
+        if (nextCar) {
+          const a = local(ms), z = local(limitMs);
+          if (!get().isVehicleAvailable(nextCar, a.date, z.date, b.id, a.time, z.time)) return `${label(nextCar)} is not free from then.`;
+        }
+        const timed = exs.map((e, k) => (k === i ? { ...e, at } : e));
+        const money = planMoney(b, timed.map((e) => ({ at: e.at, rate: e.rate ?? (e.fromDays ? e.fromPayout / e.fromDays : 0) })), ex.toRate * Math.max(1, b.totalDays));
+        const nextExs = timed.map((e, k) => (e.planned
+          ? { ...e, fromDays: money.parts[k].days, fromRevenue: money.parts[k].revenue, fromPayout: money.parts[k].payout, toRate: money.toRate } : e));
+        const fmt = (t: number) => new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+        const text = `Planned car change moved: ${fmt(new Date(ex.at).getTime())} → ${fmt(ms)}${nextCar ? ` (${label(nextCar)} from then)` : ''}`;
+        const err = commitLegs(b, { exchanges: nextExs, activity: [...(b.activity ?? []), { at: now(), by, type: 'Swapped' as const, text }] });
+        if (err) return err;
+        toast.success('Date moved', text);
+        return null;
+      },
+
+      cancelStartCar: (bookingId, by) => {
+        const b = get().bookings.find((v) => v.id === bookingId);
+        if (!b) return 'Booking not found.';
+        if (!pendingStartCar(b)) return 'This booking has no start car.';
+        if (b.status !== 'Confirmed') return 'The rental has started — record the change to the next car instead.';
+        const err = commitLegs(b, {
+          exchanges: (b.exchanges ?? []).filter((e) => !e.planned),
+          activity: [...(b.activity ?? []), { at: now(), by, type: 'Swapped' as const, text: 'Start car removed — the trip is all in the booked car' }],
+        });
+        if (err) return err;
+        toast.success('Start car removed', `${b.customerName}'s trip is all in the booked car again.`);
+        return null;
+      },
+
+      completeStartCar: (bookingId, x) => {
+        const s = get();
+        const b = s.bookings.find((v) => v.id === bookingId);
+        if (!b) return 'Booking not found.';
+        const exs = b.exchanges ?? [];
+        const i = exs.findIndex((e) => e.planned);
+        const ex = exs[i];
+        if (!ex) return 'This booking has no planned car change.';
+        if (b.status !== 'Ongoing') return 'Start the rental first (hand over the start car).';
+        const nextPlanned = exs[i + 1]?.planned ? exs[i + 1] : undefined;
+        const nextId = nextPlanned ? nextPlanned.fromVehicleId : b.vehicleId;
+        if (!nextId) return 'Choose the car for the next days first.';
+        const temp = s.vehicles.find((v) => v.id === ex.fromVehicleId);
+        const next = s.vehicles.find((v) => v.id === nextId);
+        if (!temp || !next) return 'Vehicle not found.';
+        if (isOutOfUse(next.status)) return `${next.brand} ${next.model} is ${outOfUseText(next.status)} — set it back to Available first.`;
+        const atMs = new Date(x.at).getTime();
+        const prevMs = i === 0 ? bookingStartMs(b) : new Date(exs[i - 1].at).getTime();
+        if (!(atMs > prevMs && atMs < bookingEndMs(b))) return 'The change must be after the car was given and before the end of the booking.';
+        if (nextPlanned && !(atMs < new Date(nextPlanned.at).getTime())) return 'The change must be before the next planned change.';
+        const name = (v: Vehicle) => `${v.brand} ${v.model} (${v.vehicleNumber})`;
+
+        // the money follows the real change time
+        const timed = exs.map((e, k) => (k === i ? { ...e, at: x.at } : e));
+        // the booked car keeps the daily share it was given when the plan was made
+        const money = planMoney(b, timed.map((e) => ({ at: e.at, rate: e.rate ?? (e.fromDays ? e.fromPayout / e.fromDays : 0) })), ex.toRate * Math.max(1, b.totalDays));
+        const pickup = b.checklists?.pickup;
+        const done: VehicleExchange = {
+          ...timed[i], by: x.by,
+          ...(pickup ? { pickup } : {}),
+          returned: x.returned, delivered: x.delivered,
+          ...(pickup?.odometer !== undefined ? { kmDriven: Math.max(0, x.returned.odometer - pickup.odometer) } : {}),
+        };
+        delete done.planned;
+        const nextExs = timed.map((e, k) => {
+          const m = { fromDays: money.parts[k].days, fromRevenue: money.parts[k].revenue, fromPayout: money.parts[k].payout, toRate: money.toRate };
+          return k === i ? { ...done, ...m } : e.planned ? { ...e, ...m } : e;
+        });
+        const deliveredList: HandoverChecklist = { at: x.at, by: x.by, odometer: x.delivered.odometer, fuel: x.delivered.fuel, items: {}, notes: `After ${name(temp)}` };
+        const text = `Car changed: ${name(temp)} → ${name(next)} — ${temp.vehicleNumber} back at ${x.returned.odometer.toLocaleString()} km, fuel ${x.returned.fuel}; ${next.vehicleNumber} given at ${x.delivered.odometer.toLocaleString()} km, fuel ${x.delivered.fuel}${x.returned.damage ? `. Damage: ${x.returned.damage}` : ''}`;
+        const place = x.location || '—';
+        const err = commitLegs(b, {
+          exchanges: nextExs,
+          checklists: { ...(b.checklists ?? {}), pickup: deliveredList },
+          activity: [...(b.activity ?? []), { at: now(), by: x.by, type: 'Swapped' as const, text }],
+        }, {
+          vehicles: {
+            [temp.id]: { status: keepMaintenance(temp.id, 'Available'), ...(x.returned.odometer > (temp.mileage ?? 0) ? { mileage: x.returned.odometer } : {}) },
+            [next.id]: { status: 'Ongoing', ...(x.delivered.odometer > (next.mileage ?? 0) ? { mileage: x.delivered.odometer } : {}) },
+          },
+          handovers: [
+            { id: uid(), bookingId: b.id, vehicleId: temp.id, type: 'return', location: place, dateTime: x.at, mileage: x.returned.odometer, fuelLevel: x.returned.fuel,
+              notes: [`Start car returned — changed to ${name(next)}`, x.returned.damage].filter(Boolean).join(' · '), createdAt: now() },
+            { id: uid(), bookingId: b.id, vehicleId: next.id, type: 'delivery', location: place, dateTime: x.at, mileage: x.delivered.odometer, fuelLevel: x.delivered.fuel,
+              notes: `After ${name(temp)}`, createdAt: now() },
+          ],
+        });
+        if (err) return err;
+        toast.success('Car changed', `${b.customerName} now has ${next.brand} ${next.model}.`);
+        return null;
+      },
+
       recordHandover: (id, kind, list, location) => {
         const st = get();
         const b = st.bookings.find((x) => x.id === id);
         if (!b) return;
-        const vehicle = st.vehicles.find((v) => v.id === b.vehicleId);
+        // a booking that starts with another car hands that car over; the booked car comes at the planned change
+        if (kind === 'return' && pendingStartCar(b)) {
+          toast.error('Change to the booked car first', 'This rental started with another car — record the change to the booked car before the return.');
+          return;
+        }
+        const car = carNow(b);
+        const vehicle = st.vehicles.find((v) => v.id === car);
         const swapNote = kind === 'return' ? breakdownHooks.activeSwapNote?.(id) : null;
         if (swapNote) { toast.error('Breakdown replacement still out', swapNote); return; }
-        if (kind === 'pickup' && vehicle?.status === 'Maintenance') {
-          toast.error('Vehicle under maintenance', 'It is not cleared for rental — swap the vehicle or confirm it ready from its breakdown first.');
+        if (kind === 'pickup' && isOutOfUse(vehicle?.status)) {
+          toast.error(`Vehicle ${outOfUseText(vehicle?.status)}`, vehicle?.status === 'Maintenance'
+            ? 'It is not cleared for rental — swap the vehicle or confirm it ready from its breakdown first.'
+            : 'Set it back to Available on the Vehicles page first — or swap the vehicle.');
           return;
         }
         const status = kind === 'pickup' ? 'Ongoing' as const : 'Completed' as const;
         // a trip meter (Trip A/B) reading is not the car's total km — never written as its mileage
         const trip = meterOf(list.meter) !== 'odo';
         const handover: VehicleHandover = {
-          id: uid(), bookingId: id, vehicleId: b.vehicleId, type: kind === 'pickup' ? 'delivery' : 'return',
+          id: uid(), bookingId: id, vehicleId: car, type: kind === 'pickup' ? 'delivery' : 'return',
           location: location || (kind === 'pickup' ? b.pickupLocation : b.dropLocation) || '—', dateTime: list.at,
           // 0 = not recorded (a recovery without a reading; the column is not null)
           mileage: list.odometer ?? 0, fuelLevel: list.fuel, notes: [trip ? `Reading from ${METER_LABEL[list.meter!]}, not the odometer` : '', list.damage, list.notes].filter(Boolean).join(' · ') || undefined,
@@ -1798,17 +2092,17 @@ export const useStore = create<AppState>()(
         const text = kind === 'pickup'
           ? `Vehicle handed over — ${kmWithMeter(list.odometer, list.meter)}, fuel ${list.fuel}`
           : `${list.recovery ? `Vehicle recovered by the company (${list.recovery.reason.toLowerCase()}${list.recovery.details ? `: ${list.recovery.details}` : ''}${list.recovery.policeRef ? `; police ref ${list.recovery.policeRef}` : ''})` : 'Vehicle returned'} — ${list.odometer == null ? 'odometer not recorded' : kmWithMeter(list.odometer, list.meter)}${pickupKm && list.odometer != null ? ` (${(list.odometer - pickupKm).toLocaleString()} km driven)` : ''}, fuel ${list.fuel}`;
-        const vehicleUpdates: Partial<Vehicle> = { status: kind === 'pickup' ? 'Ongoing' : keepMaintenance(b.vehicleId, 'Available'), ...(!trip && list.odometer != null && list.odometer > (vehicle?.mileage ?? 0) ? { mileage: list.odometer } : {}) };
+        const vehicleUpdates: Partial<Vehicle> = { status: kind === 'pickup' ? 'Ongoing' : keepMaintenance(car, 'Available'), ...(!trip && list.odometer != null && list.odometer > (vehicle?.mileage ?? 0) ? { mileage: list.odometer } : {}) };
         set((x) => ({
           handovers: [...x.handovers, handover],
-          vehicles: x.vehicles.map((v) => (v.id === b.vehicleId ? { ...v, ...vehicleUpdates } : v)),
+          vehicles: x.vehicles.map((v) => (v.id === car ? { ...v, ...vehicleUpdates } : v)),
         }));
         get().logBookingActivity(id, { by: list.by, type: 'Handover', text }, {
           status, checklists: { ...(b.checklists ?? {}), [kind]: list },
           ...(kind === 'pickup' ? { pickupAt: list.at } : { returnAt: list.at }),
         });
         sync(() => db.insertHandover(handover));
-        sync(() => db.updateVehicle(b.vehicleId, vehicleUpdates));
+        sync(() => db.updateVehicle(car, vehicleUpdates));
         if (list.recovery) toast.warning('Vehicle recovered', `${b.customerName}'s rental is closed as Recovered.`);
         else toast.success(kind === 'pickup' ? 'Rental started' : 'Rental completed', `${b.customerName}: ${text.toLowerCase()}.`);
         if (kind === 'pickup' && b.status === 'Confirmed') textRentalStarted(id, list.by);
@@ -1889,7 +2183,7 @@ export const useStore = create<AppState>()(
       // ── Helpers ───────────────────────────────────────────────────────────
       isVehicleAvailable: (vehicleId, startDate, endDate, excludeBookingId, startTime, endTime) => {
         const { bookings, vehicles } = get();
-        if (vehicles.find((v) => v.id === vehicleId)?.status === 'Maintenance') {
+        if (isOutOfUse(vehicles.find((v) => v.id === vehicleId)?.status)) {
           const own = excludeBookingId ? bookings.find((b) => b.id === excludeBookingId) : undefined;
           if (own?.vehicleId !== vehicleId) return false;
         }

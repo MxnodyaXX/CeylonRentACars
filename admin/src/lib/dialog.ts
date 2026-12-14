@@ -29,9 +29,14 @@ export interface TextOptions extends ConfirmOptions {
   copy?: boolean;
 }
 
+/** one answer of askChoice: a button with an optional picture (e.g. a signature) */
+export interface ChoiceOption { value: string; label: string; sub?: string; image?: string }
+export interface ChoiceOptions extends ConfirmOptions { options: ChoiceOption[]; /** shown as the suggested answer */ preferred?: string }
+
 export type DialogRequest =
   | { kind: 'confirm'; message: string; opts: ConfirmOptions; resolve: (ok: boolean) => void }
-  | { kind: 'text'; message: string; opts: TextOptions; resolve: (v: string | null) => void };
+  | { kind: 'text'; message: string; opts: TextOptions; resolve: (v: string | null) => void }
+  | { kind: 'choice'; message: string; opts: ChoiceOptions; resolve: (v: string | null) => void };
 
 interface DialogState { queue: DialogRequest[]; push: (r: DialogRequest) => void; done: () => void }
 
@@ -50,6 +55,11 @@ export function askConfirm(message: string, opts: ConfirmOptions = {}): Promise<
 export function askText(message: string, opts: TextOptions | string = {}): Promise<string | null> {
   const o: TextOptions = typeof opts === 'string' ? { defaultValue: opts } : opts;
   return new Promise((resolve) => useDialogs.getState().push({ kind: 'text', message, opts: o, resolve }));
+}
+
+/** Pick one of a few answers — the value of the one pressed, null when cancelled */
+export function askChoice(message: string, opts: ChoiceOptions): Promise<string | null> {
+  return new Promise((resolve) => useDialogs.getState().push({ kind: 'choice', message, opts, resolve }));
 }
 
 /** Show a text to copy by hand (when the clipboard is blocked) */

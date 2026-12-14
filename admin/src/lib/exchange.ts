@@ -1,5 +1,5 @@
 import type { Booking, Commission } from '../types';
-import { rentalDays } from './availability';
+import { bookingEndMs, rentalDays } from './availability';
 import { companyShareOf, shareBaseOf } from './companyShare';
 
 /*
@@ -141,3 +141,43 @@ export function splitNote(note?: string): [string | undefined, string | undefine
   const i = note.indexOf(': ');
   return i > 0 && i < 40 ? [note.slice(0, i), note.slice(i + 2)] : ['Payout note', note];
 }
+
+/* ── Starting with another car (planned before the trip) ─────────────────────────────
+ * The booked car is busy / not ready for the first days, so the customer starts with a
+ * stand-in and changes to the booked car later. It is saved as an exchange marked
+ * `planned` (stand-in → booked car at the change time), so availability and the money
+ * split work as for any exchange; the readings are filled in when the change is done. */
+
+/** The planned change still to happen (undefined once done, or when there is none) */
+export const pendingStartCar = (b: Booking) => b.exchanges?.find((e) => e.planned);
+
+/** The car the customer has (or gets at pickup): the stand-in until the planned change, else the booked car */
+export const carNow = (b: Booking) => pendingStartCar(b)?.fromVehicleId || b.vehicleId;
+
+/** Money for a planned start: each stand-in's owner earns its daily rent for its days (a car not
+ *  chosen yet — vehicleId '' — earns nothing until it is); the booked car keeps its share of the
+ *  booking (`bookedPayout`, its owner payout for the whole booking) for the days that are left.
+ *  `steps[i].at` is when stand-in i is changed for the next car. */
+export function planMoney(b: Booking, steps: { at: string; rate: number }[], bookedPayout?: number) {
+  const [whole] = baseLegs({ ...b, exchanges: undefined });
+  const T = Math.max(1, b.totalDays);
+  const P = bookedPayout ?? whole.payout;
+  const endMs = bookingEndMs(b);
+  let prev = 0;
+  const parts = steps.map((st, i) => {
+    const at = new Date(st.at);
+    const raw = at.getTime() >= endMs ? T
+      : rentalDays(b.startDate, at.toLocaleDateString('en-CA'), b.startTime, at.toTimeString().slice(0, 5));
+    const cum = Math.min(T, Math.max(i === 0 ? 1 : prev, raw));
+    const days = cum - prev; prev = cum;
+    return { days, revenue: Math.round((whole.revenue * days) / T), payout: Math.round(st.rate * days) };
+  });
+  const restDays = T - prev;
+  const toRate = P / T;
+  const toPayout = Math.round(toRate * restDays);
+  const company = b.totalAmount - (b.referralFee ?? 0) - parts.reduce((x, p) => x + p.payout, 0) - toPayout;
+  return { parts, restDays, toRate, toPayout, company };
+}
+
+/** The planned changes still to come, oldest first */
+export const plannedSteps = (b: Booking) => (b.exchanges ?? []).filter((e) => e.planned);
