@@ -9,12 +9,14 @@ import DateInput from './DateInput';
 import TimePicker from './TimePicker';
 import { useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
-import { rentalDays, statusDateProblem, statusForDates } from '../../lib/availability';
-import type { Booking, ExtraCharge } from '../../types';
+import { blocksAvailability, bookingEndMs, bookingStartMs, rangesOverlap, rentalDays, statusDateProblem, statusForDates } from '../../lib/availability';
+import { legsOf } from '../../lib/exchange';
+import { isOutOfUse } from '../../lib/vehicleStatus';
+import type { Booking, ExtraCharge, Vehicle } from '../../types';
 import { useBreakdownStore, tripKmFor } from '../../store/useBreakdownStore';
 import UsagePhases from '../breakdowns/UsagePhases';
 import ManualMileageFields, { extraKmCharges, mileageDraftOf, mileageOf } from './ManualMileageFields';
-import { OFF_BILL_PREFIX, OFF_BILL_REASONS, chargeLine, offBillLabel } from '../../lib/bookingRecord';
+import { OFF_BILL_PREFIX, OFF_BILL_REASONS, bookingNo, chargeLine, offBillLabel } from '../../lib/bookingRecord';
 import { PAY_KINDS, PAY_METHODS, applyDraft, blankRow, draftOf, totalsOf, type DraftRow } from '../../lib/paymentDraft';
 import { kmWithMeter } from '../../lib/tripKm';
 import { toast } from '../../store/useToast';
@@ -208,8 +210,27 @@ export default function EditBookingModal({ booking, onClose, onSaved }: { bookin
   const live = f.status === 'Confirmed' || f.status === 'Ongoing';
   const datesOrVehicleChanged = f.vehicleId !== original.vehicleId || f.startDate !== original.startDate || f.endDate !== original.endDate
     || f.startTime !== original.startTime || f.endTime !== original.endTime || f.status !== original.status;
-  const clash = live && datesOrVehicleChanged && !!f.vehicleId && !!f.startDate && !!f.endDate
-    && !isVehicleAvailable(f.vehicleId, f.startDate, f.endDate, booking.id, f.startTime, f.endTime);
+  // each car on this booking is checked only for its own part of the trip — the car changes already set
+  // (a start car until a date, exchanges) are kept, so the booked car is needed only from its change on
+  const allBookings = useStore((s) => s.bookings);
+  const clashes = useMemo(() => {
+    if (!live || !datesOrVehicleChanged || !f.vehicleId || !f.startDate || !f.endDate) return [];
+    const draft = { ...booking, vehicleId: f.vehicleId, startDate: f.startDate, endDate: f.endDate, startTime: f.startTime, endTime: f.endTime } as Booking;
+    const s0 = bookingStartMs(draft), e0 = bookingEndMs(draft);
+    const day = (ms: number) => new Date(ms).toLocaleDateString('en-CA');
+    const hm = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
+    const legs = booking.exchanges?.length ? legsOf(draft) : [{ vehicleId: f.vehicleId } as ReturnType<typeof legsOf>[number]];
+    return legs.flatMap((leg, i) => {
+      if (!leg.vehicleId) return [];
+      const a = Math.max(s0, leg.from ? new Date(leg.from).getTime() : s0), z = Math.min(e0, leg.until ? new Date(leg.until).getTime() : e0);
+      if (a >= z || isVehicleAvailable(leg.vehicleId, day(a), day(z), booking.id, hm(a), hm(z))) return [];
+      const other = allBookings.find((o) => o.id !== booking.id && blocksAvailability(o) && legsOf(o).some((l) => l.vehicleId === leg.vehicleId
+        && rangesOverlap(a, z, l.from ? new Date(l.from).getTime() : bookingStartMs(o), l.until ? new Date(l.until).getTime() : bookingEndMs(o))));
+      const free = vehicles.filter((v) => v.id !== leg.vehicleId && !isOutOfUse(v.status) && isVehicleAvailable(v.id, day(a), day(z), booking.id, hm(a), hm(z)));
+      return [{ vehicleId: leg.vehicleId, booked: i === legs.length - 1, from: a, until: z, other, free }];
+    });
+  }, [live, datesOrVehicleChanged, booking, f.vehicleId, f.startDate, f.endDate, f.startTime, f.endTime, allBookings, vehicles, isVehicleAvailable]);
+  const clash = clashes.length > 0;
   const bill = Math.max(0, f.totalAmount + extraTotal - f.discount);
   // the commission is taken from the FINAL bill (as it's saved): rent + every charge on it — the extra km set here too —
   // − discount (a discount taken off the bill too); parts deductions and a driver's fee aren't shared (lib/companyShare.ts → shareBaseOf)
@@ -236,7 +257,7 @@ export default function EditBookingModal({ booking, onClose, onSaved }: { bookin
     if (f.totalAmount <= 0) return setError('The total must be greater than 0.');
     if (f.referralFee > f.totalAmount) return setError("The referral fee can't be more than the total.");
     if (statusProblem) return setError(statusProblem);
-    if (clash) return setError('This vehicle already has another live booking on these dates.');
+    if (clash) return setError(`${vehicleName(clashes[0].vehicleId)} already has another live booking for its part of these dates — choose another car (under Status).`);
     if (readingsChanged && mileage.problems.length) return setError(`Mileage: ${mileage.problems[0]}`);
     if (pay?.error) return setError(pay.error);
     if (offBill && !offAmount) return setError('Enter the amount to take off the bill (or press Cancel).');
@@ -363,7 +384,7 @@ export default function EditBookingModal({ booking, onClose, onSaved }: { bookin
                        <button type="button" onClick={() => set('status', suggested)} className="ml-1 font-semibold underline">Set to {suggested}</button>
                      )}</span>
                    </p>
-                 ) : clash ? <p className="mt-1.5 text-xs text-red-600">This vehicle already has another live booking on these dates.</p> : null}>
+                 ) : clash ? <ClashHelp clashes={clashes} name={vehicleName} useCar={(id) => set('vehicleId', id)} /> : <CarPlan b={booking} bookedCar={f.vehicleId} name={vehicleName} />}>
             <Select value={f.status} onChange={(v) => set('status', v as Booking['status'])} options={STATUSES.map((s) => ({ value: s, label: s }))} />
           </Field>
         </section>
@@ -630,5 +651,54 @@ export default function EditBookingModal({ booking, onClose, onSaved }: { bookin
         </div>
       </div>
     </Modal>
+  );
+}
+
+type ClashInfo = { vehicleId: string; booked: boolean; from: number; until: number; other?: Booking; free: Vehicle[] };
+const fmtAt = (ms: number) => new Date(ms).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+/** A car on this booking is busy for its part of the dates: who has it, and (for the booked car) the free cars to put on instead */
+function ClashHelp({ clashes, name, useCar }: { clashes: ClashInfo[]; name: (id: string) => string; useCar: (id: string) => void }) {
+  return (
+    <div className="mt-1.5 space-y-2">
+      {clashes.map((c, i) => (
+        <div key={i} className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-800 space-y-1.5">
+          <p className="flex items-start gap-1"><AlertCircle size={13} className="mt-0.5 flex-shrink-0" />
+            <span><b>{name(c.vehicleId)}</b> is busy {fmtAt(c.from)} → {fmtAt(c.until)}
+              {c.other ? <> — booked by <b>{c.other.customerName}</b> ({bookingNo(c.other)}, {c.other.startDate} → {c.other.endDate})</> : ' (another booking or a breakdown)'}.</span></p>
+          {c.booked ? (c.free.length ? (
+            <div>
+              <p className="text-navy-600 mb-1">Change the vehicle to one free for these dates:</p>
+              <div className="flex flex-wrap gap-1.5">
+                {c.free.slice(0, 8).map((v) => (
+                  <button key={v.id} type="button" onClick={() => useCar(v.id)}
+                    className="rounded-lg border border-navy-200 bg-white px-2 py-1 text-navy-800 hover:border-navy-400">
+                    {v.brand} {v.model} <span className="text-navy-400">({v.vehicleNumber}) · Rs {v.dailyRent.toLocaleString('en-US')}/day</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : <p className="text-navy-600">No other car is free for all of these dates — change the dates, or move the other booking first.</p>)
+            : <p className="text-navy-600">This is a car set for part of the trip — change it with Swap vehicle on the booking, or move the other booking.</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The cars this booking runs on, in order — a start car until its change, exchanges — and why */
+function CarPlan({ b, bookedCar, name }: { b: Booking; bookedCar: string; name: (id: string) => string }) {
+  const ex = b.exchanges ?? [];
+  if (!ex.length) return null;
+  return (
+    <div className="mt-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-2 text-xs text-sky-900 space-y-1">
+      {ex.map((e, i) => (
+        <p key={e.id ?? i}>
+          {i === 0 ? 'Starts with' : 'Then'} <b>{e.fromVehicleId ? name(e.fromVehicleId) : 'a car not chosen yet'}</b> until <b>{fmtAt(new Date(e.at).getTime())}</b>
+          {e.planned ? '' : ' (changed)'}{e.reason ? <> — because {e.reason}</> : ''}
+        </p>
+      ))}
+      <p>From {fmtAt(new Date(ex[ex.length - 1].at).getTime())}: <b>{name(bookedCar)}</b> (the booked car) until the end.</p>
+    </div>
   );
 }
