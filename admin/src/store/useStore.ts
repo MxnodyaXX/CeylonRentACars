@@ -1881,6 +1881,7 @@ export const useStore = create<AppState>()(
         if (!steps.length || !steps[0].vehicleId) return 'Choose the car to start with.';
         const booked = s.vehicles.find((v) => v.id === b.vehicleId);
         if (!booked) return 'Vehicle not found.';
+        if (isOutOfUse(booked.status)) return `${booked.brand} ${booked.model} is ${outOfUseText(booked.status)} — it can't come back to this customer. Swap the booking to a car that is free for the whole trip.`;
         const label = (v: Vehicle) => `${v.brand} ${v.model} (${v.vehicleNumber})`;
         const startMs = bookingStartMs(b), endMs = bookingEndMs(b);
         const local = (ms: number) => { const d = new Date(ms); return { date: d.toLocaleDateString('en-CA'), time: d.toTimeString().slice(0, 5) }; };

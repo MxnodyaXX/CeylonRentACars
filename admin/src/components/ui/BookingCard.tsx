@@ -13,6 +13,14 @@ import { durationLabel } from '../../lib/rentalPeriod';
 import { missingInfo, shownStatus } from '../../lib/bookingRecord';
 import { beforeBooks, useBooksFrom } from '../../lib/companyFinance';
 import type { Booking, Owner, Vehicle } from '../../types';
+import { breakdownHooks, useStore } from '../../store/useStore';
+import { carOffNote } from '../../lib/carOff';
+
+/** the booking's car was taken out of use — shown with a red border until it is moved / exchanged / cancelled */
+function useCarOff(b: Booking) {
+  const vehicles = useStore((s) => s.vehicles);
+  return carOffNote(b, vehicles, !!breakdownHooks.activeSwapNote?.(b.id));
+}
 
 /* ---------- formatting ---------- */
 
@@ -251,9 +259,16 @@ const shell = (b: Booking, old: boolean) =>
 function Frame({ b, onOpen, children, className = '' }: { b: Booking; onOpen: () => void; children: ReactNode; className?: string }) {
   const from = useBooksFrom();
   const old = beforeBooks(b.createdAt, from);
+  const off = useCarOff(b);
   return (
-    <article role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }} className={`${shell(b, old)} ${className}`}
-             title={old ? `Taken before the books start (${from}) — not in Company accounts` : undefined}>
+    <article role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }}
+             className={`${shell(b, old)} ${off ? '!border-red-500 ring-2 ring-red-200' : ''} ${className}`}
+             title={off ? off.text : old ? `Taken before the books start (${from}) — not in Company accounts` : undefined}>
+      {off && (
+        <p className="mb-1 flex items-start gap-1.5 rounded-lg bg-red-50 px-2 py-1.5 text-[11px] font-semibold text-red-700">
+          <AlertTriangle size={13} className="mt-px flex-shrink-0" /><span>Car not available — {off.text.split(' — ')[1]}</span>
+        </p>
+      )}
       {children}
     </article>
   );

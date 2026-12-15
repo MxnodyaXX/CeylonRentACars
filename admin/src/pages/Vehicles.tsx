@@ -28,6 +28,8 @@ import { isInsuranceComplete, clearInsuranceReminder } from '../lib/insuranceRem
 import { vehicleMoney } from '../lib/revenue';
 import { VEHICLE_CATEGORIES, categoryLabel, guessCategory } from '../lib/vehicleCategory';
 import { askChoice, askConfirm } from '../lib/dialog';
+import { liveBookingsOf } from '../lib/carOff';
+import { bookingNo } from '../lib/bookingRecord';
 import { isOutOfUse, outOfUseText } from '../lib/vehicleStatus';
 
 const STATUS_OPTIONS: VehicleStatus[] = ['Available', 'Reserved', 'Ongoing', 'Maintenance', 'Service', 'Not available'];
@@ -366,6 +368,15 @@ export default function Vehicles() {
     const wasOut = modal === 'edit' && isOutOfUse(selected?.status);
     if (isOutOfUse(form.status) && !wasOut) {
       const name = `${form.brand} ${form.model}`.trim() || 'this car';
+      // its live bookings stay on it: whoever takes it out of use moves / exchanges / cancels them
+      const live = modal === 'edit' && selected ? liveBookingsOf(selected.id, bookings) : [];
+      if (live.length) {
+        const list = live.slice(0, 6).map((b) => `• ${bookingNo(b)} · ${b.customerName} · ${b.startDate} → ${b.endDate} (${b.status === 'Ongoing' ? 'on rent now' : 'confirmed'})`).join('\n');
+        const okay = await askConfirm(
+          `${name} has ${live.length} active booking${live.length === 1 ? '' : 's'}:\n${list}${live.length > 6 ? `\n… and ${live.length - 6} more` : ''}\n\nThey stay on this car and are marked with a red border on Bookings until each is moved to another car (Swap / Exchange vehicle) or cancelled. You are responsible for sorting them out.`,
+          { title: `Mark ${outOfUseText(form.status)} with active bookings?`, confirmLabel: `Mark ${outOfUseText(form.status)} — I'll handle the bookings`, danger: true });
+        if (!okay) return;
+      }
       const pick = await askChoice(`${name} will be marked ${outOfUseText(form.status)} — it can't be booked until it's set back to Available. Should the website still show it?`, {
         title: 'Show it on the website?',
         preferred: webHidden ? 'hide' : 'show',
@@ -696,6 +707,18 @@ export default function Vehicles() {
             </div>
           </div>
         )}
+
+        {/* taken out of use while it still has bookings — they need another car */}
+        {isOutOfUse(v.status) && (() => {
+          const live = liveBookingsOf(v.id, bookings);
+          return live.length ? (
+            <div className="flex items-start gap-1.5 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-300 rounded-lg px-2.5 py-1.5 mb-3"
+                 title={live.map((b) => `${bookingNo(b)} · ${b.customerName}`).join('\n')}>
+              <AlertTriangle size={11} className="flex-shrink-0 mt-px" />
+              {live.length} active booking{live.length === 1 ? '' : 's'} on this car — move {live.length === 1 ? 'it' : 'them'} to another car or cancel (marked red on Bookings)
+            </div>
+          ) : null;
+        })()}
 
         {/* Insurance incomplete warning — shown to owners/admins who can act on this vehicle */}
         {mine && !isInsuranceComplete(v) && (

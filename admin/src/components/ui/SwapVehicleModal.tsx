@@ -50,7 +50,9 @@ export default function SwapVehicleModal({ booking: b, onClose, onDone }: { book
   const toLocal = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   // the chosen car is free at the start and only busy later: the customer can start with it until then
   const busyFrom = clash && clash.kind !== 'maintenance' ? clash.fromMs : 0;
-  const canStartWith = b.status === 'Confirmed' && !b.exchanges?.length && busyFrom > bookingStartMs(b) + 36e5;
+  // the booking's own car is out of use: it isn't coming back, so "start with another car, then this one" doesn't apply
+  const currentOff = isOutOfUse(current?.status);
+  const canStartWith = !currentOff && b.status === 'Confirmed' && !b.exchanges?.length && busyFrom > bookingStartMs(b) + 36e5;
   const untilValue = until || (canStartWith ? toLocal(busyFrom - 3 * 36e5) : '');
   const valid = (x: string) => !!x && !Number.isNaN(new Date(x).getTime());
   const steps = canStartWith && picked && valid(untilValue)
@@ -125,7 +127,7 @@ export default function SwapVehicleModal({ booking: b, onClose, onDone }: { book
   return (
     <Modal open onClose={onClose} title="Swap vehicle" width="max-w-lg">
       <div className="space-y-4">
-        <p className="text-sm text-navy-500">Current: <b className="text-navy-800">{current ? `${current.brand} ${current.model} (${current.vehicleNumber})` : '—'}</b> · {b.startDate} → {b.endDate}</p>
+        <p className="text-sm text-navy-500">Current: <b className="text-navy-800">{current ? `${current.brand} ${current.model} (${current.vehicleNumber})` : '—'}</b>{currentOff && <span className="ml-1.5 rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">{current!.status}</span>} · {b.startDate} → {b.endDate}</p>
         {plan && (
           <div className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-1.5">
             <StartCarPlan booking={b} />
@@ -168,6 +170,11 @@ export default function SwapVehicleModal({ booking: b, onClose, onDone }: { book
                 </button>
               </div>
               <p className="text-[11px] text-amber-800/80">Printing the invoice doesn't change the booking — it stays on {current?.vehicleNumber ?? 'its car'}.</p>
+              {currentOff && clash?.kind === 'booking' && (
+                <p className="rounded-lg border border-red-200 bg-white px-2.5 py-2 text-red-800">
+                  <b>{current?.vehicleNumber} is {current?.status.toLowerCase()}</b>, so this customer needs a car for the whole trip. Pick a car under “Free for these dates”, or move {clash.booking.customerName.split(' ')[0]}'s booking to another car first (button above) — then {picked.v.vehicleNumber} becomes free here.
+                </p>
+              )}
               {canStartWith && (
                 <div className="rounded-lg border border-sky-200 bg-white px-2.5 py-2 space-y-1.5 text-navy-700">
                   <p className="font-semibold text-sky-900 flex items-center gap-1.5"><CalendarClock size={13} /> Or give {picked.v.brand} {picked.v.model} for the first days</p>

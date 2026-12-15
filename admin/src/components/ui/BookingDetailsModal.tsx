@@ -29,7 +29,8 @@ import { tripKmFor, useBreakdownStore } from '../../store/useBreakdownStore';
 import { SwapReadingsFix } from '../breakdowns/SwapPanel';
 import UsagePhases from '../breakdowns/UsagePhases';
 import { bookingTiming, StatusPill } from './BookingCard';
-import { useStore, textFinalBillNow } from '../../store/useStore';
+import { useStore, textFinalBillNow, breakdownHooks } from '../../store/useStore';
+import { carOffNote } from '../../lib/carOff';
 import { useAuthStore } from '../../store/useAuthStore';
 import { toast } from '../../store/useToast';
 import { printInvoice } from '../../lib/printInvoice';
@@ -281,8 +282,17 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
     </div>
   );
   const overview = <Overview b={b} vehicleName={vehicle ? `${vehicle.brand} ${vehicle.model}` : '—'} by={by} price={price} extra={{ vehicle, owner, driver }} narrow={page} />;
+  const off = carOffNote(b, vehicles, !!breakdownHooks.activeSwapNote?.(b.id));
   const tabContent = (
     <>
+      {off && (
+        <div className="mb-3 rounded-xl border-2 border-red-400 bg-red-50 px-3 py-2.5 text-sm text-red-800 flex flex-wrap items-center gap-2">
+          <AlertTriangle size={16} className="flex-shrink-0" />
+          <span className="flex-1 min-w-[12rem]"><b>Car not available.</b> {off.text}</span>
+          {may.change && b.status === 'Confirmed' && !pendingStartCar(b) && <button type="button" onClick={() => setDialog('swap')} className="btn-primary !py-1 text-xs">Swap vehicle</button>}
+          {may.change && b.status === 'Ongoing' && !pendingStartCar(b) && <button type="button" onClick={() => setDialog('exchange')} className="btn-primary !py-1 text-xs">Exchange vehicle</button>}
+        </div>
+      )}
       {tab === 'overview' && overview}
       {tab === 'payments' && !noMoney && <Payments b={b} by={by} canPay={may.pay} parts={may.parts} price={price} commissionPayout={b.exchanges?.length ? legsOf(b).reduce((sum, l) => sum + l.payout, 0) : mainCommission(commissions, b)?.ownerPayout} includedKm={(vehicle?.includedKmPerDay ?? 100) * (b.totalDays || 1)} extraKmRate={vehicle?.extraKmRate ?? 50} />}
       {tab === 'vehicle' && <VehicleTab b={b} vehicle={vehicle} legacy={handovers.filter((h) => h.bookingId === b.id)} onPickup={() => setDialog('pickup')} onReturn={() => setDialog('return')} canPickup={may.pickup} canReturn={may.giveBack} />}
