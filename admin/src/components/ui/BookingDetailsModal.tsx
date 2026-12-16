@@ -469,7 +469,7 @@ function Overview({ b, by, price, extra, narrow }: {
   const credit = bookingCredit(b);
   // an open credit — shown so staff can check it really was agreed (older bookings had every unpaid balance saved as credit)
   // (not a deposit kept as credit at the pickup — that one is meant)
-  const staleCredit = !b.creditSettled && (b.creditAmount ?? 0) > 0 && b.status !== 'Cancelled' && creditParts(b).deposit === 0;
+  const staleCredit = !b.creditSettled && (b.creditAmount ?? 0) > 0 && b.status !== 'Cancelled' && creditParts(b).deposit === 0 && !(b.status === 'Completed' && depositDue(b) > 0);
   const [creditWhy, setCreditWhy] = useState('');
   // an amount on the bill that no listed charge explains and no one typed in Edit booking
   const handTyped = /Extra charges:/.test(`${b.notes ?? ''}\n${(b.activity ?? []).map((a) => a.text).join('\n')}`);
@@ -599,7 +599,7 @@ function Overview({ b, by, price, extra, narrow }: {
           {b.creditSettled && (b.creditAmount ?? 0) > 0 && <p className="text-xs text-emerald-700">Credit of {rs(b.creditAmount ?? 0)} settled</p>}
           {b.depositType && (
             <p className="flex justify-between gap-3"><span className="text-navy-500">Deposit ({b.depositType})</span>
-              <span className="font-medium text-navy-800 text-right">{b.depositType === 'cash' ? [depositHeld(b) > 0 || !depositDue(b) ? `${rs(depositHeld(b))} held` : '', creditParts(b).deposit > 0 ? `${rs(creditParts(b).deposit)} on credit` : '', depositDue(b) - creditParts(b).deposit > 0 ? `${rs(depositDue(b) - creditParts(b).deposit)} ${b.status === 'Confirmed' ? 'due at handover' : 'still owed'}` : ''].filter(Boolean).join(' · ') : b.depositAssetDescription}</span></p>
+              <span className="font-medium text-navy-800 text-right">{b.depositType === 'cash' ? [depositHeld(b) > 0 || !depositDue(b) || b.status === 'Completed' ? `${rs(depositHeld(b))} held` : '', creditParts(b).deposit > 0 ? `${rs(creditParts(b).deposit)} on credit` : '', b.status !== 'Completed' && depositDue(b) - creditParts(b).deposit > 0 ? `${rs(depositDue(b) - creditParts(b).deposit)} ${b.status === 'Confirmed' ? 'due at handover' : 'still owed'}` : ''].filter(Boolean).join(' · ') : b.depositAssetDescription}</span></p>
           )}
         </div>
       </Card>
@@ -845,7 +845,7 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
   const [texting, setTexting] = useState(false);
   const ledger = ledgerOf(b);
   const held = depositHeld(b);
-  const depDue = depositDue(b);   // agreed, not received yet — collected at the handover
+  const depDue = b.status === 'Completed' ? 0 : depositDue(b);   // agreed, not received yet — nothing to collect once the car is back
   /** How much deposit is still to collect at the handover (the agreed deposit = what was received + this) */
   const setDepositToCollect = async () => {
     const v = await askText('How much security deposit is still to collect at the handover? (Rs — 0 for none)', { defaultValue: String(depDue || ''), placeholder: 'e.g. 50000', confirmLabel: 'Save' });
@@ -890,7 +890,7 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
   const [charge, setCharge] = useState({ kind: 'Traffic fine' as ChargeKind, amount: 0, date: today(), note: '', driverId: '', trip: 'delivery' as 'delivery' | 'collection',
     collect: 'handover' as NonNullable<ExtraCharge['collect']>, method: 'Cash' });
   const laterCharges = finalBillCharges(b);
-  const atPickup = Math.max(0, price.due - laterCharges) + depositDue(b);   // everything to collect at the handover
+  const atPickup = Math.max(0, price.due - laterCharges) + depDue;   // everything to collect at the handover
   // whole-trip km (breakdown replacements included); km entered later can top up what was already billed
   useBreakdownStore((s) => s.swaps);
   const trip = b.checklists?.return ? tripKmFor(b) : undefined;

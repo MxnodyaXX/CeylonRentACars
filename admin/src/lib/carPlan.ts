@@ -190,3 +190,17 @@ export function planText(parts: CarPart[], vehicles: Vehicle[]): string {
 }
 
 
+
+/** The car the customer booked in the first place: the booking's car before the first change in its history */
+export function firstBookedCar(b: Booking, vehicles: Vehicle[]): string {
+  const name = (v?: Vehicle) => (v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : '');
+  for (const a of [...(b.activity ?? [])].sort((x, y) => x.at.localeCompare(y.at))) {
+    if (a.type !== 'Swapped' && a.type !== 'Edited') continue;
+    const was = a.text.match(/(?:^|; )(?:Vehicle|Vehicle exchanged|Booked car changed): (.+?) → /)?.[1]
+      // a plan: its last car was the booked one
+      ?? a.text.match(/^Cars planned: .*? \(was: (.+?)\) — /)?.[1].split(', then ').pop();
+    // the number is what stays the same when a car's make or model is corrected later
+    if (was) return name(vehicles.find((v) => v.vehicleNumber && was.includes(`(${v.vehicleNumber})`))) || was;
+  }
+  return name(vehicles.find((v) => v.id === b.vehicleId));
+}

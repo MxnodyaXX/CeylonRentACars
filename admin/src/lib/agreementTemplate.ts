@@ -400,6 +400,10 @@ export function paidBeforeBill(b: Booking): number {
     .reduce((s, x) => s + x.amount, 0);
 }
 
+/** The deposit still to collect, for the bill: only until the car is handed over. After that the bill is settled with the
+ *  deposit actually received — an agreed part never handed over is not something the customer pays on it. */
+export const depositDueAtHandover = (b: Booking) => (b.status === 'Confirmed' ? depositDue(b) : 0);
+
 export function chargeRows(b: Booking, vehicle?: Vehicle): ChargeRow[] {
   const p = priceBreakdown(b, vehicle);
   const rows: ChargeRow[] = p.lines.filter((l) => l.group !== 'rent').map((l) => ({
@@ -408,7 +412,8 @@ export function chargeRows(b: Booking, vehicle?: Vehicle): ChargeRow[] {
   if (b.depositType === 'cash' && (b.depositAmount ?? 0) > 0) rows.push({ desc: 'Security Deposit (Refundable)', type: 'Deposit', amount: b.depositAmount, part: 'deposit' });
   else if (b.depositType && !depositDue(b)) rows.push({ desc: `Security Deposit — ${b.depositAssetDescription || b.depositType}`, type: 'Deposit', part: 'deposit' });
   // agreed but not received yet: paid at the handover
-  if (depositDue(b) > 0) rows.push({ desc: 'Security Deposit Due (Refundable, at handover)', type: 'Deposit', amount: depositDue(b), part: 'deposit' });
+  const due = depositDueAtHandover(b);
+  if (due > 0) rows.push({ desc: 'Security Deposit Due (Refundable, at handover)', type: 'Deposit', amount: due, part: 'deposit' });
   const adv = Math.min(p.paid, ledgerOf(b).filter((x) => x.kind === 'Advance').reduce((s, x) => s + x.amount, 0));
   if (adv > 0) rows.push({ desc: 'Advance Payment (Already Received)', type: 'Deduction', amount: -adv, part: 'paid' });
   // received during the rental (before the bill) — the final payment and the deposit used for the bill are what the bill asks for
@@ -449,7 +454,7 @@ export function summaryRows(b: Booking, vehicle?: Vehicle): SummaryRow[] {
   if (s.deposit > 0) rows.push({ key: 'deposit', amount: s.deposit });
   else if (b.depositType && b.depositType !== 'cash') rows.push({ key: 'deposit', text: b.depositAssetDescription || b.depositType });
   // the deposit not received yet: it is paid at the handover together with the rental still due
-  const due = depositDue(b);
+  const due = depositDueAtHandover(b);
   if (due > 0) { rows.push({ key: 'depositDue', amount: due }, { key: 'handoverDue', amount: Math.max(0, s.payable - finalBillCharges(b)) + due }); return rows; }
   rows.push(s.net >= 0 ? { key: 'final', amount: s.net } : { key: 'refund', amount: -s.net });
   return rows;

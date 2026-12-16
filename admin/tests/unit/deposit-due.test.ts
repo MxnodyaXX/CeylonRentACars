@@ -29,6 +29,22 @@ describe('security deposit due at the handover', () => {
     expect(v.totalDueAtHandover).toBe('80,000.00');
     expect(v.depositStatus).toMatch(/50,000\.00 — due at pickup/);
   });
+  it('once the car is out, the bill is settled with the deposit received — the part never handed over is not on it', async () => {
+    const { chargeRows, invoiceCaseOf } = await import('../../src/lib/agreementTemplate');
+    const { invoiceHtml } = await import('../../src/lib/printInvoice');
+    // 40,000 rent + 13,500 charges; 10,000 advance + 50,000 at the handover = 35,000 of the bill and 15,000 deposit
+    const b = { ...base, status: 'Ongoing', paidAmount: 35000, extraCharges: 13500, depositType: 'cash', depositAmount: 15000, agreement: { depositRequired: 50000 },
+      charges: [3000, 5000, 5500].map((amount) => ({ id: 'c' + amount, kind: 'Other', amount, date: '2026-12-13', status: 'Charged', by: 'M', at: '', collect: 'final' })),
+      payments: [...base.payments!, { id: 'p2', at: '2026-12-13T10:00:00Z', kind: 'Payment', amount: 35000, method: 'Cash', by: 'M' },
+        { id: 'd', at: '2026-12-13T10:00:00Z', kind: 'Deposit received', amount: 15000, method: 'Cash', by: 'M' }] } as unknown as Booking;
+    for (const x of [b, { ...b, status: 'Completed' } as Booking]) {
+      expect(summaryRows(x)).toEqual([{ key: 'total', amount: 53500 }, { key: 'advance', amount: -10000 }, { key: 'paid', amount: -35000 },
+        { key: 'payable', amount: 8500 }, { key: 'deposit', amount: 15000 }, { key: 'refund', amount: 6500 }]);
+      expect(chargeRows(x).map((r) => r.desc).join()).not.toContain('Deposit Due');
+      expect(invoiceHtml(x)).not.toContain('Security deposit due');
+      expect(invoiceCaseOf(x)).toBe('depositBack');
+    }
+  });
   it('with no deposit due the summary ends as before', () => {
     expect(summaryRows(base).map((r) => r.key)).toEqual(['total', 'advance', 'payable', 'final']);
   });

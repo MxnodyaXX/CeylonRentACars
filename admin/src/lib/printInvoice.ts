@@ -4,11 +4,11 @@
    A4 print window (print or "Save as PDF").
    ===================================================================== */
 import type { Booking, Vehicle } from '../types';
-import { bookingNo, depositDue, depositHeld, dueAtPickup, ledgerOf, priceBreakdown, rs } from './bookingRecord';
+import { bookingNo, depositHeld, dueAtPickup, ledgerOf, priceBreakdown, rs } from './bookingRecord';
 import { isBillPending } from './billing';
 import { earlierKm } from './exchange';
 import { tripKmProvider } from './tripKm';
-import { agreementHtml, agreementValues, companyBankFor, invoiceTemplateFor, needsCompanySignature, type AgreementTemplate } from './agreementTemplate';
+import { agreementHtml, agreementValues, companyBankFor, depositDueAtHandover, invoiceTemplateFor, needsCompanySignature, type AgreementTemplate } from './agreementTemplate';
 import { askSignatory, defaultSignature, signatureValues, type StaffSignature } from './signatures';
 import { toast } from '../store/useToast';
 import { useAuthStore } from '../store/useAuthStore';
@@ -29,7 +29,7 @@ export function invoiceHtml(b: Booking, vehicle?: Vehicle): string {
   const included = (vehicle?.includedKmPerDay ?? 100) * (b.totalDays || 1);
   const payments = ledgerOf(b).filter((p) => p.kind === 'Payment' || p.kind === 'Advance' || p.kind === 'Refund');
   const held = depositHeld(b);
-  const depDue = depositDue(b);
+  const depDue = depositDueAtHandover(b);
 
   const lineRows = price.lines.map((l) => `<tr><td>${esc(l.label)}${l.detail ? `<div class="muted" style="font-size:11px">${esc(l.detail)}</div>` : ''}</td><td class="num${l.amount < 0 ? ' minus' : ''}">${l.amount < 0 ? '− ' + rs(-l.amount) : rs(l.amount)}</td></tr>`).join('');
   const payRows = payments.length

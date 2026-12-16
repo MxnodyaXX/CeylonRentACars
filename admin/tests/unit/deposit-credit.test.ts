@@ -23,6 +23,10 @@ describe('security deposit kept as credit at the pickup', () => {
   it('rent credit is counted first', () => {
     expect(creditParts(bk({ creditAmount: 45000, paidAmount: 35000 }))).toEqual({ rent: 10000, deposit: 35000 });
   });
+  it('once the car is back, the deposit never handed over is not owed any more — only an unpaid bill is', () => {
+    expect(bookingCredit(bk({ creditAmount: 35000, status: 'Completed' }))).toBe(0);
+    expect(creditParts(bk({ creditAmount: 45000, paidAmount: 35000, status: 'Completed' }))).toEqual({ rent: 10000, deposit: 0 });
+  });
   it('a confirmed booking (car not out) has no deposit credit', () => {
     expect(bookingCredit(bk({ creditAmount: 35000, status: 'Confirmed' }))).toBe(0);
   });

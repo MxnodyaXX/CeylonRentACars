@@ -6,7 +6,7 @@ import { breakdownHooks, useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { bookingNo } from '../../lib/bookingRecord';
 import { blocksAvailability, bookingEndMs, bookingStartMs } from '../../lib/availability';
-import { currentParts, firstCarFixed, freedCars, partRange, planProblems, planStartMs, samePlan, type CarPart, type CarPlan, type PlanProblem } from '../../lib/carPlan';
+import { currentParts, firstBookedCar, firstCarFixed, freedCars, partRange, planProblems, planStartMs, samePlan, type CarPart, type CarPlan, type PlanProblem } from '../../lib/carPlan';
 import { isOutOfUse } from '../../lib/vehicleStatus';
 import type { Booking } from '../../types';
 
@@ -116,6 +116,7 @@ export default function PlanCarsModal({ booking, onClose }: { booking: Booking; 
                 {isChanged && <button type="button" className="text-xs text-navy-500 hover:text-navy-800 inline-flex items-center gap-1" onClick={() => setParts(b.id, currentParts(b))}><Undo2 size={12} /> As it was</button>}
                 {plans.length > 1 && b.id !== booking.id && <button type="button" aria-label={`Take ${bookingNo(b)} out`} title="Take this booking out" className="text-navy-400 hover:text-navy-700" onClick={() => setPlans(plans.filter((p) => p.bookingId !== b.id))}><X size={15} /></button>}
               </div>
+              <p className="text-xs text-navy-500">Customer originally booked: <b className="text-navy-800">{firstBookedCar(b, vehicles) || '—'}</b></p>
               {planStartMs(b) > bookingStartMs(b) && <p className="text-xs text-navy-400">Cars already changed before {fmt(planStartMs(b))} stay as they are.</p>}
               {parts.map((p, i) => {
                 const last = i === parts.length - 1;

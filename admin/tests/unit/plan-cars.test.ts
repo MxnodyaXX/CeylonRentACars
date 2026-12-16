@@ -124,7 +124,7 @@ function makeBookingInput(overrides: Partial<Booking> = {}): Omit<Booking, 'id' 
 // Planning the cars of several bookings together (Booking → Plan cars)
 // ─────────────────────────────────────────────────────────────────────────────
 import { carNow, legsOf } from '../../src/lib/exchange'
-import { currentParts, freedCars, planProblems, writeOrder } from '../../src/lib/carPlan'
+import { currentParts, firstBookedCar, freedCars, planProblems, writeOrder } from '../../src/lib/carPlan'
 import { db } from '../../src/lib/db'
 import { rangesOverlap, bookingStartMs, bookingEndMs } from '../../src/lib/availability'
 
@@ -268,5 +268,17 @@ describe('planCars — several bookings at once', () => {
     useStore.setState({ commissions: st().commissions.map((c) => (c.id === 'main-W58M' ? { ...c, status: 'Paid' as const } : c)) })
     expect(await go()).toMatch(/marked paid/)
     expect(writes).toEqual([])
+  })
+
+  it('remembers the car the customer first booked, after swaps and plans', async () => {
+    real()
+    const first = (id: string) => firstBookedCar(book(id), st().vehicles)
+    expect(first('W58M')).toBe('Toyota Prius (SPACIA)')
+    expect(await go()).toBeNull()
+    expect([first('VHSA'), first('29XP'), first('W58M')]).toEqual(['Toyota Prius (RAIZE)', 'Toyota Prius (DAYS)', 'Toyota Prius (SPACIA)'])
+    expect(await go([{ bookingId: '29XP', parts: [{ vehicleId: 'spacia', until: at('2026-12-27T14:00:00') }, { vehicleId: 'days' }] }])).toMatch(/must be/)
+    // the swap and the correction form write "Vehicle: old → new"
+    const b = { ...book('29XP'), activity: [{ at: at('2026-12-02T10:00:00'), by: 'S', type: 'Edited' as const, text: 'Phone: 1 → 2; Vehicle: Old Name (WAGON) → Toyota Prius (DAYS) — asked' }, ...book('29XP').activity!] }
+    expect(firstBookedCar(b, st().vehicles)).toBe('Toyota Prius (WAGON)')
   })
 })
