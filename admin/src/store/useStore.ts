@@ -31,7 +31,7 @@ function notifyListingError(message: string) {
 import { useAuthStore } from './useAuthStore';
 import cab1234Img from '../data/CAB-1234.png';
 import { METER_LABEL, kmWithMeter, meterOf } from '../lib/tripKm';
-import { SHOP_PAID_METHOD, bookingCredit, bookingDue } from '../lib/credit';
+import { SHOP_PAID_METHOD, bookingCredit, bookingDue, creditParts } from '../lib/credit';
 import { withoutOlder } from '../lib/recordsFrom';
 import { depositHeld, openingPayments, priceBreakdown, rs } from '../lib/bookingRecord';
 import { isBillPending } from '../lib/billing';
@@ -2117,11 +2117,17 @@ export const useStore = create<AppState>()(
       settleCredit: (bookingId, by = 'Admin', method = 'Cash') => {
         const b = get().bookings.find((x) => x.id === bookingId);
         if (!b || b.creditSettled) return;
-        const credit = bookingCredit(b);   // never more than the balance still due
-        const entry: PaymentEntry = { id: uid(), at: now(), kind: 'Payment', amount: credit, method, by, note: 'Credit collected' };
+        const credit = bookingCredit(b);   // never more than the balance (and the deposit) still owed
+        const part = creditParts(b);
+        const entries: PaymentEntry[] = [
+          ...(part.rent > 0 ? [{ id: uid(), at: now(), kind: 'Payment' as const, amount: part.rent, method, by, note: 'Credit collected' }] : []),
+          ...(part.deposit > 0 ? [{ id: uid(), at: now(), kind: 'Deposit received' as const, amount: part.deposit, method, by, note: 'Security deposit on credit collected' }] : []),
+        ];
         const updates: Partial<Booking> = {
           creditSettled: true,
-          ...(credit > 0 ? { paidAmount: b.paidAmount + credit, payments: [...(b.payments ?? []), entry] } : {}),
+          ...(part.rent > 0 ? { paidAmount: b.paidAmount + part.rent } : {}),
+          ...(part.deposit > 0 ? { depositAmount: (b.depositAmount ?? 0) + part.deposit, depositType: 'cash' as const } : {}),
+          ...(entries.length ? { payments: [...(b.payments ?? []), ...entries] } : {}),
         };
         get().logBookingActivity(bookingId, { by, type: 'Payment', text: credit > 0 ? `Credit settled — Rs ${credit.toLocaleString()} collected by ${method}` : 'Credit closed — nothing left to collect' }, updates);
         toast.success('Credit settled', credit > 0 ? `Rs ${credit.toLocaleString()} collected from ${b.customerName}.` : `Nothing was left to collect from ${b.customerName}.`);

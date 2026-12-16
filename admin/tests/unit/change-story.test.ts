@@ -31,6 +31,15 @@ describe('Undo changes in plain words', () => {
     expect(g.map((x) => x.rows.length)).toEqual([3, 1, 1])
     expect(describeGroup(g[0])).toEqual(['Vehicle returned — 48,250 km, fuel Full', 'Status: Ongoing → Completed', 'Fuel Rs 1,500 added', 'Rs 5,000 payment by Cash'])
   })
+  it('a charge waived a couple of minutes after the pickup is its own action', () => {
+    const g = groupChanges([
+      row('2026-12-15T13:47:00Z', { activity: hist('a') }, { activity: hist('a', 'Driver Rs 5,000 waived') }),
+      row('2026-12-15T13:45:05Z', { activity: [] }, { activity: hist('Rs 35,000 payment by Cash') }),
+      row('2026-12-15T13:45:00Z', { status: 'Confirmed' }, { status: 'Ongoing' }),
+    ])
+    expect(g.map((x) => x.rows.length)).toEqual([1, 2])
+    expect(describeGroup(g[0])).toEqual(['Driver Rs 5,000 waived'])
+  })
   it('different people are never grouped together', () => {
     const g = groupChanges([row('2026-12-02T10:01:00Z', { status: 'A' }, { status: 'B' }), row('2026-12-02T10:00:00Z', { status: 'X' }, { status: 'A' }, { by_name: 'Kavindi' })])
     expect(g).toHaveLength(2)

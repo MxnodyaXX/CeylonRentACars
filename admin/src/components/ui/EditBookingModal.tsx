@@ -127,6 +127,21 @@ export default function EditBookingModal({ booking, onClose, onSaved }: { bookin
   // the payment log, line by line, as it will be saved (money saved before the log shows as undated lines)
   const rows0 = useMemo(() => draftOf(booking), [booking]);
   const [rows, setRows] = useState<DraftRow[]>(rows0);
+  // the money paid over the bill becomes the security deposit: taken off the newest payment lines, put on a deposit line
+  const overpaidToDeposit = (amount: number) => setRows((rs0) => {
+    let left = amount;
+    const out = [...rs0];
+    const added: DraftRow[] = [];
+    for (let i = out.length - 1; i >= 0 && left > 0; i--) {
+      const r = out[i];
+      if (r.removed || r.locked || (r.kind !== 'Payment' && r.kind !== 'Advance') || r.amount <= 0) continue;
+      const take = Math.min(r.amount, left);
+      out[i] = r.amount - take > 0 ? { ...r, amount: r.amount - take } : { ...r, removed: true };   // fully used: the line goes
+      added.push({ ...blankRow(r.date || undefined), kind: 'Deposit received', amount: take, method: r.method, receiptNo: r.receiptNo, date: r.date });
+      left -= take;
+    }
+    return [...out, ...added.reverse()];
+  });
   const setRow = (key: string, patch: Partial<DraftRow>) => setRows((rs0) => rs0.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   const payLive = rows.filter((r) => !r.removed);
   const totals = totalsOf(rows);
@@ -514,6 +529,15 @@ export default function EditBookingModal({ booking, onClose, onSaved }: { bookin
                 {balance > 0 ? `Still to pay ${rs(balance)}` : balance < 0 ? `Overpaid by ${rs(-balance)}` : 'Paid in full ✓'}
               </p>
             </div>
+            {balance < 0 && !(booking.depositType && booking.depositType !== 'cash') && (
+              <div className="px-3 py-2 border-t border-amber-100 bg-white flex flex-wrap items-center justify-between gap-2">
+                <span className="text-navy-600">Was the extra money the security deposit?</span>
+                <button type="button" onClick={() => overpaidToDeposit(-balance)}
+                  className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 font-semibold hover:border-amber-400">
+                  Use the {rs(-balance)} overpaid as the security deposit
+                </button>
+              </div>
+            )}
             {/* the customer isn't going to pay the rest: say why, and it comes off the bill as a named line */}
             {(balance > 0 || offBill) && (
               <div className="px-3 py-2.5 border-t border-red-100 bg-white">

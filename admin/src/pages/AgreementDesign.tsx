@@ -2,8 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlignCenter, AlignLeft, AlignRight, ArrowLeft, Bold, Check, Circle, Copy, Files, Image as ImageIcon, Italic, ListOrdered, Minus, PenLine,
-  FilePlus2, PanelBottom, PanelTop, Printer, ReceiptText, Save, Square, Table2, Trash2, Type, Undo2, Upload, ZoomIn, ZoomOut,
-} from 'lucide-react';
+  FilePlus2, PanelBottom, PanelTop, Printer, ReceiptText, Save, Square, Table2, Trash2, Type, Undo2, Upload, ZoomIn, ZoomOut, Sparkles } from 'lucide-react';
 import Header from '../components/layout/Header';
 import Select, { type SelectOption } from '../components/ui/Select';
 import { useStore } from '../store/useStore';
@@ -11,7 +10,7 @@ import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToast';
 import { bookingNo } from '../lib/bookingRecord';
 import {
-  A4, DEFAULT_FONT, FIELDS, FONTS, SAMPLE_VALUES, TERM_FIELDS, agreementHtml, agreementValues, applyTerms, breakdownHtml, emptyTemplate, fieldLabel, fillText, imageToPage, isTicked,
+  A4, BANK_FIELDS, loadCompanyBank, saveCompanyBank, DEFAULT_FONT, FIELDS, FONTS, SAMPLE_VALUES, TERM_FIELDS, agreementHtml, agreementValues, applyTerms, breakdownHtml, emptyTemplate, fieldLabel, fillText, imageToPage, isTicked,
   loadAgreementTemplate, pdfToPages, saveAgreementTemplate, uploadTemplateImage, GROWS, flowArea, shapeRadius, zoneBox,
   deleteSavedDesign, loadDesignLibrary, saveDesignAs, MUST_SHOW, invoiceCaseOf, templateIdFor, loadInvoiceUses, saveInvoiceUses, INVOICE_CASES, type InvoiceUses, type InvoiceCase, INVOICE_GROUP, TABLE_COLS, TABLE_DEFAULTS, invoiceTableHtml, summaryTableHtml, SUMMARY_ROWS,
   type AgreementTemplate, type DocKind, type SavedDesign, type TplElement, type TplKind,
@@ -20,6 +19,7 @@ import type { StaffPart, StaffAbility } from '../types/auth';
 import Modal from '../components/ui/Modal';
 import { askConfirm } from '../lib/dialog';
 import { signatureValues, useSignatures } from '../lib/signatures';
+import { findFields, pdfTextPages, withoutOverlap } from '../lib/autoFields';
 import { STARTERS, starterDesign, type StarterKind } from '../lib/starterDesigns';
 
 /* A scribble shown for signatures in the sample preview */
@@ -125,7 +125,7 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
   const drag = useRef<Drag | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const [wrapW, setWrapW] = useState(800);
-  const fileIn = useRef<HTMLInputElement>(null), imgIn = useRef<HTMLInputElement>(null);
+  const fileIn = useRef<HTMLInputElement>(null), autoIn = useRef<HTMLInputElement>(null), imgIn = useRef<HTMLInputElement>(null);
   const [libOpen, setLibOpen] = useState(false);
   // invoices: which design is on the canvas — the invoice in use, or a saved template (CustomerDue / CompanyDue…).
   // Save writes to that one; the others are untouched.
@@ -238,14 +238,27 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
   const sigs = useSignatures();
   useEffect(() => { if (!sigs.loaded) void sigs.refresh(); }, [sigs.loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const usualSig = sigs.list.find((x) => x.userId === sigs.defaultId) ?? null;
+  // the company's bank details: one set for every document, saved on its own (not with the design)
+  const [bank, setBank] = useState<Record<string, string> | null>(null);
+  const [bankDirty, setBankDirty] = useState(false);
+  const [bankBusy, setBankBusy] = useState(false);
+  const [bankError, setBankError] = useState('');
+  useEffect(() => { loadCompanyBank().then(setBank).catch((e) => setBankError((e as Error)?.message || 'Could not load')); }, []);
+  const saveBank = async () => {
+    if (!bank) return;
+    setBankBusy(true);
+    try { await saveCompanyBank(bank); setBankDirty(false); toast.success('Bank details saved', 'Every document with the bank fields now prints them.'); }
+    catch (e) { toast.error('Bank details not saved', (e as Error)?.message || 'Try again.'); }
+    finally { setBankBusy(false); }
+  };
   const values = useMemo(() => {
     if (preview === 'fields') return null;
-    if (preview === 'sample') return applyTerms({ ...SAMPLE_VALUES, 'sig:pickup': SAMPLE_SIG, 'sig:return': SAMPLE_SIG, ...(usualSig ? signatureValues(usualSig) : { 'sig:company': SAMPLE_SIG }) }, tpl.terms);
+    if (preview === 'sample') return applyTerms({ ...SAMPLE_VALUES, ...Object.fromEntries(Object.entries(bank ?? {}).filter(([, x]) => x)), 'sig:pickup': SAMPLE_SIG, 'sig:return': SAMPLE_SIG, ...(usualSig ? signatureValues(usualSig) : { 'sig:company': SAMPLE_SIG }) }, tpl.terms);
     const b = bookings.find((x) => x.id === preview);
     if (!b) return null;
     const v = vehicles.find((x) => x.id === b.vehicleId);
-    return applyTerms({ ...agreementValues(b, v, { owner: owners.find((o) => o.id === v?.ownerId), driverName: drivers.find((d) => d.id === b.driverId)?.name, staff: me }), ...signatureValues(usualSig) }, tpl.terms);
-  }, [preview, bookings, vehicles, owners, drivers, me, tpl.terms, usualSig]);
+    return applyTerms({ ...agreementValues(b, v, { owner: owners.find((o) => o.id === v?.ownerId), driverName: drivers.find((d) => d.id === b.driverId)?.name, staff: me }), ...(bank ?? {}), ...signatureValues(usualSig) }, tpl.terms);
+  }, [preview, bookings, vehicles, owners, drivers, me, tpl.terms, usualSig, bank]);
 
   const bookingOptions: SelectOption[] = useMemo(() => [
     { value: 'fields', label: 'Show field names' },
@@ -396,6 +409,27 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
     } catch (e) {
       toast.error(`Could not add the ${copy.noun}`, (e as Error)?.message);
     } finally { setBusy(''); }
+  };
+
+  /** finds the blanks in the agreement's PDF and puts the booking fields on them (what's already placed stays) */
+  const fillFields = async (file?: File) => {
+    if (!file) return;
+    try {
+      setBusy('Reading the PDF…');
+      const pdf = await pdfTextPages(file);
+      if (pdf.length !== tpl.pages.length
+        && !await askConfirm(`This PDF has ${pdf.length} page${pdf.length === 1 ? '' : 's'}, the agreement here has ${tpl.pages.length}. The fields could land in the wrong places. Go on?`, { title: 'Different number of pages', confirmLabel: 'Go on' })) return;
+      const { elements, unknown } = findFields(pdf, uid);
+      const add = withoutOverlap(elements.filter((e) => e.page < tpl.pages.length), tpl.elements);
+      if (!add.length) {
+        toast.info('No fields added', elements.length ? 'The blanks it knows already have their fields.' : 'No blanks were found. A scanned PDF has no text to read — use the PDF saved from Word.');
+        return;
+      }
+      commit((t) => ({ ...t, elements: [...t.elements, ...add] }));
+      setSels([]);
+      toast.success(`${add.length} fields placed`, `Check each page, then Save (Ctrl+Z takes them off).${unknown.length ? ` Left empty: ${[...new Set(unknown)].join(', ')}.` : ''}`);
+    } catch (e) { toast.error('Could not read the PDF', (e as Error)?.message); }
+    finally { setBusy(''); }
   };
 
   /** A blank A4 page (for an invoice made of a header, a footer and fields, with no uploaded PDF) */
@@ -634,6 +668,11 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
           ))}
         </div>
         <div className="w-56"><Select value="" onChange={(k) => k && addField(k)} options={fieldOptions} placeholder="+ Add a booking field" searchable /></div>
+        {doc === 'agreement' && <>
+          <button type="button" className={btn} onClick={() => autoIn.current?.click()} disabled={!!busy}
+                  title="Choose the same agreement PDF — the blanks in it get their booking fields (name, NIC, vehicle, dates, deposit, signatures…)"><Sparkles size={13} /> Fill in the fields</button>
+          <input ref={autoIn} type="file" accept="application/pdf" hidden onChange={(e) => { void fillFields(e.target.files?.[0]); e.target.value = ''; }} />
+        </>}
         {doc === 'invoice' ? <>
           <button type="button" className={btn} onClick={() => add('rentalTable')} title="Description · Quantity · Rate · Amount — the rental days × the rate (a part day on its own line)"><Table2 size={13} /> Rental days table</button>
           <button type="button" className={btn} onClick={() => add('chargesTable')} title="No. · Description · Type · Amount — extra charges, discounts, the security deposit and the advance already received"><ListOrdered size={13} /> Charges &amp; deductions table</button>
@@ -1057,6 +1096,20 @@ export default function AgreementDesign({ doc = 'agreement' }: { doc?: DocKind }
               {doc === 'invoice' && <p className="text-[11px] text-navy-500">The tables grow with each booking: what's below them moves down, and a long table carries on over a new page (with the header and footer) — nothing overlaps.
                 Keep the page's things between the dashed lines.</p>}
             </div>
+
+            {doc === 'invoice' && <div className="rounded-2xl bg-white border border-navy-100 p-3 space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-navy-400">Company bank details</p>
+              <p className="text-[11px] text-navy-500">The account customers pay into — typed once, the same on every template. Place them with <b>+ Add a booking field</b> (group “Company bank details”).</p>
+              {bankError ? <p className="text-[11px] text-red-600">Couldn't load the bank details ({bankError}). Reload the page to try again.</p> : <>
+                {BANK_FIELDS.map((f) => (
+                  <label key={f.key} className="block text-[11px] text-navy-500">{f.label}
+                    <input className="input !py-1 text-xs mt-0.5" disabled={!bank} value={bank?.[f.key] ?? ''}
+                           onChange={(e) => { setBank((x) => ({ ...(x ?? {}), [f.key]: e.target.value })); setBankDirty(true); }} />
+                  </label>
+                ))}
+                <button type="button" className={btn} disabled={!bankDirty || bankBusy} onClick={() => void saveBank()}>{bankBusy ? 'Saving…' : 'Save bank details'}</button>
+              </>}
+            </div>}
 
             {doc === 'agreement' && <details className="rounded-2xl bg-white border border-navy-100 p-3 group">
               <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wider text-navy-400">Company terms · {TERM_FIELDS.length}</summary>

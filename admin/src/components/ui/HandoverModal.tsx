@@ -6,7 +6,7 @@ import { shareSummary } from '../../lib/ownerTerms';
 import { useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { toast } from '../../store/useToast';
-import { CHECK_ITEMS, FUEL_LEVELS, depositHeld, monthlyRentUsed, priceBreakdown, rentBasis, rs, uploadBookingFile } from '../../lib/bookingRecord';
+import { CHECK_ITEMS, FUEL_LEVELS, depositDue, depositHeld, monthlyRentUsed, priceBreakdown, rentBasis, rs, uploadBookingFile } from '../../lib/bookingRecord';
 import { tripKmFor, useBreakdownStore } from '../../store/useBreakdownStore';
 import { SwapReadingsFix } from '../breakdowns/SwapPanel';
 import UsagePhases from '../breakdowns/UsagePhases';
@@ -85,8 +85,10 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   const [pkDepOn, setPkDepOn] = useState(false);
   const [pkDep, setPkDep] = useState('');
   const pkTotal = Math.max(0, Math.round(Number(pkRecv) || 0));
-  const pkDeposit = pkDepOn ? Math.max(0, Math.round(Number(pkDep) || 0)) : 0;
-  const pkRent = Math.max(0, pkTotal - pkDeposit);
+  // the agreed security deposit not received yet is collected here too (bill balance + deposit due = to collect)
+  const depDueNow = kind === 'pickup' ? depositDue(b) : 0;
+  const [pkDepAuto, setPkDepAuto] = useState(true);   // deposit due: the money pays the rent first, the rest is the deposit
+
   // no money at the pickup while the bill isn't paid: why (asked, kept on the handover and in the history)
   const [noPayWhy, setNoPayWhy] = useState('');
   const [noPayOther, setNoPayOther] = useState('');
@@ -252,6 +254,14 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   // ── Settlement at return: rent so far, extra km, other charges, deposit, payment collected ──
   const isReturn = step === 'return';
   const price = priceBreakdown(b, vehicle);
+  // pickup money split: with a deposit due it pays the rent balance first and the rest goes to the deposit
+  // (the team can set the deposit part themselves); without one, the deposit part is only what they tick
+  const pkRentDue = Math.max(0, price.due + drvFee);
+  const pkDeposit = depDueNow > 0 && pkDepAuto
+    ? Math.min(depDueNow, Math.max(0, pkTotal - pkRentDue))
+    : pkDepOn || depDueNow > 0 ? Math.max(0, Math.round(Number(pkDep) || 0)) : 0;
+  const pkRent = Math.max(0, pkTotal - pkDeposit);
+  const pkDepOnCredit = Math.max(0, depDueNow - pkDeposit);   // deposit not handed over → the customer's credit
   const kmAlreadyCharged = (b.charges ?? []).some((c) => c.status === 'Charged' && /extra km/i.test(c.note ?? ''));
   const [kmRate, setKmRate] = useState(String(vehicle?.extraKmRate ?? 50));
   const [saveRate, setSaveRate] = useState(false);
@@ -411,9 +421,9 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
     if (recover && rcRent === 'custom' && rcCustom.trim() === '') return setError('Enter the rent the customer owes.');
     if (recover && remaining > 0 && !owedAs) return setError(`${rs(remaining)} is still owed — choose to keep it as credit or write it off as bad debt.`);
     if (recover && writeOff > 0 && !writeOffWhy.trim()) return setError('Say why the amount is written off.');
-    const noPayAsked = kind === 'pickup' && pkTotal === 0 && price.due + drvFee > 0;
+    const noPayAsked = kind === 'pickup' && pkTotal === 0 && pkRentDue + depDueNow > 0;
     const noPayReason = noPayAsked ? (noPayWhy === 'Other' ? noPayOther.trim() : noPayWhy) : '';
-    if (noPayAsked && !noPayReason) return setError(`No payment was taken and ${rs(price.due + drvFee)} is still due — choose why (under Payment at the pickup).`);
+    if (noPayAsked && !noPayReason) return setError(`No payment was taken and ${rs(pkRentDue + depDueNow)} is still due — choose why (under Payment at the pickup).`);
     const list: HandoverChecklist = {
       at: new Date(at).toISOString(), by, ...(Number(odometer) > 0 ? { odometer: Number(odometer), ...(odoMeter !== 'odo' ? { meter: odoMeter } : {}) } : {}), fuel: fuel || '—', items,
       damage: damage.trim() || undefined, notes: notes.trim() || undefined,
@@ -510,6 +520,14 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
       const how = { atPickup: true, silent: true, ...(isAdmin ? {} : { toVerify: true }) };
       if (pkRent > 0) recordPayment(b.id, { kind: 'Payment', amount: pkRent, method: pkMethod, receiptNo: ref, by, note: 'Paid at the pickup', ...how });
       if (pkDeposit > 0) recordPayment(b.id, { kind: 'Deposit received', amount: pkDeposit, method: pkMethod, receiptNo: ref, by, note: 'Security deposit taken at the pickup', ...how });
+    }
+    // the security deposit not handed over at the pickup is the customer's credit — owed, shown on the Credit page
+    if (kind === 'pickup' && canPay && pkDepOnCredit > 0) {
+      const st = useStore.getState();
+      const fresh = st.bookings.find((x) => x.id === b.id)!;
+      st.logBookingActivity(b.id, { by, type: 'Payment', text: `Security deposit ${rs(pkDepOnCredit)} not handed over at the pickup — kept as credit (the customer pays it later)` }, {
+        creditAmount: (fresh.creditSettled ? 0 : fresh.creditAmount ?? 0) + pkDepOnCredit, creditSettled: false,
+      });
     }
     if (billMode && ret0) {
       const changed = [ret0.odometer !== list.odometer && `odometer ${ret0.odometer ?? '—'} → ${list.odometer ?? '—'}`, ret0.fuel !== list.fuel && `fuel ${ret0.fuel} → ${list.fuel}`].filter(Boolean);
@@ -769,7 +787,8 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
               <div className="rounded-xl border border-navy-100 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="text-sm font-semibold text-navy-800 flex items-center gap-1.5"><Receipt size={15} /> Payment at the pickup</p>
-                  <p className="text-xs text-navy-500">Bill {rs(price.bill + drvFee)}{drvFee > 0 ? ` (with the driver ${rs(drvFee)})` : ''} · paid so far {rs(price.paid)}{price.due + drvFee > 0 ? <> · <b className="text-red-600">balance {rs(price.due + drvFee)}</b></> : ' · paid in full'}</p>
+                  <p className="text-xs text-navy-500">Bill {rs(price.bill + drvFee)}{drvFee > 0 ? ` (with the driver ${rs(drvFee)})` : ''} · paid so far {rs(price.paid)}{price.due + drvFee > 0 ? <> · <b className="text-red-600">balance {rs(price.due + drvFee)}</b></> : ' · paid in full'}
+                    {depDueNow > 0 && <> + deposit due {rs(depDueNow)} = <b className="text-red-600">to collect {rs(pkRentDue + depDueNow)}</b></>}</p>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <label className="text-[11px] text-navy-500">Money received now (Rs)
@@ -782,23 +801,39 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                     <input className="input !py-1.5 mt-0.5" value={pkReceipt} placeholder="optional" onChange={(e) => setPkReceipt(e.target.value)} />
                   </label>
                 </div>
+                {depDueNow > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-navy-700">
+                    <span>Security deposit part</span>
+                    {pkDepAuto
+                      ? <><b>{rs(pkDeposit)}</b><span className="text-[11px] text-navy-400">(the rent is paid first, the rest is the deposit)</span>
+                          <button type="button" className="text-xs text-brand-600 underline" onClick={() => { setPkDep(String(pkDeposit)); setPkDepAuto(false); }}>Change</button></>
+                      : <><span className="text-navy-500">Rs</span>
+                          <input className="input !py-1 !w-28" type="number" min="0" value={pkDep} onChange={(e) => setPkDep(e.target.value)} />
+                          <button type="button" className="text-xs text-brand-600 underline" onClick={() => setPkDepAuto(true)}>Rent first</button></>}
+                  </div>
+                ) : (
                 <label className="flex flex-wrap items-center gap-2 text-sm text-navy-700">
                   <input type="checkbox" checked={pkDepOn} onChange={(e) => { setPkDepOn(e.target.checked); if (e.target.checked && !pkDep) setPkDep(String(Math.min(pkTotal || 50000, 50000))); }} />
                   Part of it is the security deposit
                   {pkDepOn && <><span className="text-navy-500">Rs</span>
                     <input className="input !py-1 !w-28" type="number" min="0" value={pkDep} onChange={(e) => setPkDep(e.target.value)} /></>}
                 </label>
+                )}
                 {pkTotal > 0 && (
                   <p className={`text-xs rounded-lg px-2.5 py-1.5 ${pkDeposit > pkTotal ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'}`}>
                     {pkDeposit > pkTotal ? "The deposit part can't be more than the money received."
                       : <>{rs(pkTotal)} received → <b>{rs(pkRent)}</b> towards the rent{pkDeposit > 0 && <> + <b>{rs(pkDeposit)}</b> security deposit (kept apart, given back at the return)</>}
-                        {pkRent > 0 && <> · balance after: {rs(Math.max(0, price.due + drvFee - pkRent))}{price.due + drvFee - pkRent < 0 ? ` (${rs(pkRent - price.due - drvFee)} more than the bill)` : ''}</>}</>}
+                        {depDueNow > 0
+                          ? <>{pkRentDue - pkRent > 0 && <> · balance after: {rs(pkRentDue - pkRent)}</>}
+                              {pkRent > pkRentDue ? ` · ${rs(pkRent - pkRentDue)} more than the bill` : ''}{pkDeposit > depDueNow ? ` · deposit ${rs(pkDeposit - depDueNow)} more than agreed` : ''}
+                              {pkDepOnCredit > 0 && <> · <b className="text-amber-700">on credit: deposit {rs(pkDepOnCredit)}</b> <span className="text-navy-500">(the customer pays it later — shows on the Credit page)</span></>}</>
+                          : pkRent > 0 && <> · balance after: {rs(Math.max(0, price.due + drvFee - pkRent))}{price.due + drvFee - pkRent < 0 ? ` (${rs(pkRent - price.due - drvFee)} more than the bill)` : ''}</>}</>}
                   </p>
                 )}
                 {pkTotal > 0 && !isAdmin && /bank|transfer|online/i.test(pkMethod) && (
                   <p className="text-[11px] text-sky-800 bg-sky-50 rounded-lg px-2.5 py-1.5">The customer is told the {/online/i.test(pkMethod) ? 'online payment' : 'transfer'} is being confirmed. The receipt goes to them once Finance verifies it has arrived (Payment checks).</p>
                 )}
-                {pkTotal === 0 && price.due + drvFee > 0 && <NoPayReason why={noPayWhy} setWhy={setNoPayWhy} other={noPayOther} setOther={setNoPayOther} due={price.due + drvFee} />}
+                {pkTotal === 0 && pkRentDue + depDueNow > 0 && <NoPayReason why={noPayWhy} setWhy={setNoPayWhy} other={noPayOther} setOther={setNoPayOther} due={pkRentDue + depDueNow} />}
               </div>
             )}
             {kind === 'pickup' && !canPay && price.due + drvFee > 0 && (

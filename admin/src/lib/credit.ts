@@ -25,14 +25,27 @@ export function bookingDue(b: Booking): number {
   return Math.max(0, bookingBill(b) - bookingPaid(b));
 }
 
+/** Cash security deposit agreed but not received yet (agreement.depositRequired − received) */
+export const depositOwed = (b: Pick<Booking, 'depositType' | 'depositAmount' | 'agreement'>) =>
+  b.depositType && b.depositType !== 'cash' ? 0 : Math.max(0, (b.agreement?.depositRequired ?? 0) - (b.depositAmount ?? 0));
+
 /** Outstanding credit on a booking: the part of the balance due the customer was allowed to pay
- *  later. It is never more than what is still owed (less any bad debt written off) — when the bill
+ *  later — and, once the car is out, the part of the security deposit not handed over at the pickup.
+ *  It is never more than what is still owed (less any bad debt written off) — when the bill
  *  goes down (deductions, discount) or payments come in, the credit goes down with it.
  *  Cancelled bookings carry no credit. */
 export function bookingCredit(b: Booking): number {
-  if (b.status === 'Cancelled' || b.personal) return 0;
-  if (b.creditSettled) return 0;
-  return Math.min(b.creditAmount ?? 0, Math.max(0, bookingDue(b) - (b.badDebt ?? 0)));
+  const p = creditParts(b);
+  return p.rent + p.deposit;
+}
+
+/** The open credit split: the rent part (counted first) and the security-deposit part */
+export function creditParts(b: Booking): { rent: number; deposit: number } {
+  if (b.status === 'Cancelled' || b.personal || b.creditSettled) return { rent: 0, deposit: 0 };
+  const total = b.creditAmount ?? 0;
+  const rent = Math.min(total, Math.max(0, bookingDue(b) - (b.badDebt ?? 0)));
+  const depOwed = b.status === 'Ongoing' || b.status === 'Completed' ? depositOwed(b) : 0;
+  return { rent, deposit: Math.min(total - rent, depOwed) };
 }
 
 export interface CustomerCredit {

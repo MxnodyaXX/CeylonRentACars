@@ -39,7 +39,7 @@ import {
   CHECK_ITEMS, customerDetailsMessage, customerDetailsToAsk, missingInfo, parseChanges, bookingNo, deleteBookingFile, depositDue, depositHeld, finalBillCharges, fileUrl, historyOf, ledgerOf, legacyAdvance, plainNotes, priceBreakdown, chargeLine, type PriceLine, rs, uploadBookingFile, newId, shownStatus,
 } from '../../lib/bookingRecord';
 import { durationLabel, UNIT, RentalType } from '../../lib/rentalPeriod';
-import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue, bookingOverpaid } from '../../lib/credit';
+import { SHOP_PAID_METHOD, bookingBill, bookingCredit, bookingDue, bookingOverpaid, creditParts } from '../../lib/credit';
 import { buildBookingWhatsAppMsg, openWhatsApp } from '../../lib/whatsapp';
 import { printBookingConfirmation } from '../../lib/printReceipt';
 import { sendSms, smsTemplates } from '../../lib/sms';
@@ -461,7 +461,8 @@ function Overview({ b, by, price, extra, narrow }: {
   const moneyIn = ledgerOf(b).filter((p) => p.kind === 'Payment' || p.kind === 'Advance' || p.kind === 'Refund');
   const credit = bookingCredit(b);
   // an open credit — shown so staff can check it really was agreed (older bookings had every unpaid balance saved as credit)
-  const staleCredit = !b.creditSettled && (b.creditAmount ?? 0) > 0 && b.status !== 'Cancelled';
+  // (not a deposit kept as credit at the pickup — that one is meant)
+  const staleCredit = !b.creditSettled && (b.creditAmount ?? 0) > 0 && b.status !== 'Cancelled' && creditParts(b).deposit === 0;
   const [creditWhy, setCreditWhy] = useState('');
   // an amount on the bill that no listed charge explains and no one typed in Edit booking
   const handTyped = /Extra charges:/.test(`${b.notes ?? ''}\n${(b.activity ?? []).map((a) => a.text).join('\n')}`);
@@ -584,14 +585,14 @@ function Overview({ b, by, price, extra, narrow }: {
           )}
           <p className={`flex justify-between gap-3 font-bold border-t border-navy-100 pt-1.5 ${price.due > 0 ? 'text-red-600' : 'text-emerald-700'}`}><span>Balance due</span><span className="tabular-nums">{price.due > 0 ? rs(price.due) : 'Paid in full'}</span></p>
           {/* credit is part of the balance due (the customer may pay it after the rental), never on top of it */}
-          {credit > 0 && (
+          {creditParts(b).rent > 0 && (
             <p className="flex justify-between gap-3 text-xs"><span className="text-amber-700">of which on credit — pays after the rental ({RISK[b.creditResponsibility ?? 'self']})</span>
-              <span className="font-medium tabular-nums whitespace-nowrap text-amber-700">{rs(credit)}</span></p>
+              <span className="font-medium tabular-nums whitespace-nowrap text-amber-700">{rs(creditParts(b).rent)}</span></p>
           )}
           {b.creditSettled && (b.creditAmount ?? 0) > 0 && <p className="text-xs text-emerald-700">Credit of {rs(b.creditAmount ?? 0)} settled</p>}
           {b.depositType && (
             <p className="flex justify-between gap-3"><span className="text-navy-500">Deposit ({b.depositType})</span>
-              <span className="font-medium text-navy-800 text-right">{b.depositType === 'cash' ? [depositHeld(b) > 0 || !depositDue(b) ? `${rs(depositHeld(b))} held` : '', depositDue(b) > 0 ? `${rs(depositDue(b))} due at handover` : ''].filter(Boolean).join(' · ') : b.depositAssetDescription}</span></p>
+              <span className="font-medium text-navy-800 text-right">{b.depositType === 'cash' ? [depositHeld(b) > 0 || !depositDue(b) ? `${rs(depositHeld(b))} held` : '', creditParts(b).deposit > 0 ? `${rs(creditParts(b).deposit)} on credit` : '', depositDue(b) - creditParts(b).deposit > 0 ? `${rs(depositDue(b) - creditParts(b).deposit)} ${b.status === 'Confirmed' ? 'due at handover' : 'still owed'}` : ''].filter(Boolean).join(' · ') : b.depositAssetDescription}</span></p>
           )}
         </div>
       </Card>

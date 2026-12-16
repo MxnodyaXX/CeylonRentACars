@@ -6,7 +6,7 @@ import { diffOf, fieldLabel, showValue } from '../pages/ChangeLog';
  *   storyOf:      what one change did, line by line — the booking's own History lines when it wrote one
  *                 ("Vehicle returned — 48,250 km, fuel Full", "Rs 5,000 payment by Cash"), else each field
  *                 before → after. Each line has a kind, so the page can give it an icon and colour.
- *   groupChanges: one person's changes to the same record within a few minutes are ONE action
+ *   groupChanges: one person's changes to the same record within seconds of each other are ONE action
  *                 (completing a rental saves the return, each charge, the payment and the payout separately).
  */
 
@@ -71,9 +71,10 @@ export function describeChange(r: Pick<ChangeRow, 'op' | 'old_values' | 'new_val
 
 export interface ChangeGroup { key: string; rows: ChangeRow[]; first: ChangeRow; last: ChangeRow }
 
-const GAP_MS = 3 * 60_000;
+// one click saves its parts seconds apart; a change made a minute later (e.g. waiving a charge after the pickup) is its own action
+const GAP_MS = 45_000;
 
-/** rows newest first → actions newest first; each action = one person, one record, changes ≤ 3 minutes apart */
+/** rows newest first → actions newest first; each action = one person, one record, saves ≤ 45 seconds apart */
 export function groupChanges(rows: ChangeRow[]): ChangeGroup[] {
   const out: ChangeGroup[] = [];
   for (const r of rows) {

@@ -4,7 +4,7 @@
    Booking Details window and the store.
    ===================================================================== */
 import { supabase, supabaseEnabled } from './supabase';
-import { bookingBill, bookingDue, bookingOverpaid, bookingPaid } from './credit';
+import { bookingBill, bookingDue, bookingOverpaid, bookingPaid, depositOwed } from './credit';
 import { UNIT, RentalType } from './rentalPeriod';
 import { fullDayRate, partDayText } from './partDay';
 import { smsTemplates } from './smsTemplates';
@@ -192,8 +192,7 @@ export function openingPayments(b: Pick<Booking, 'payments' | 'paidAmount' | 'ad
 }
 
 /** Cash security deposit agreed but not received yet — collected at the handover (agreement.depositRequired − received) */
-export const depositDue = (b: Pick<Booking, 'depositType' | 'depositAmount' | 'agreement'>) =>
-  b.depositType && b.depositType !== 'cash' ? 0 : Math.max(0, (b.agreement?.depositRequired ?? 0) - (b.depositAmount ?? 0));
+export const depositDue = depositOwed;
 
 /** Charges put on the final bill (collected at the return, not at the handover) */
 export const finalBillCharges = (b: Pick<Booking, 'charges'>) =>

@@ -114,7 +114,10 @@ export default function ActionCard({ g, recordName, recordTo, onUndo, onUndoOne 
   const who = r.by_name ?? 'Someone';
   const RecIcon = RECORD_ICON[r.table_name] ?? FileText;
   const to = recordTo(r);
-  const shown = story.slice(0, 6);
+  // History lines (charges, payments, handovers…) always show; only the field-by-field lines are cut at 6
+  const fieldLine = (l: StoryLine) => l.kind === 'field' || l.kind === 'list' || l.kind === 'object';
+  let fields = 0;
+  const shown = story.filter((l) => !fieldLine(l) || ++fields <= 6);
 
   return (
     <article className={`relative rounded-2xl border bg-white shadow-card transition ${allUndone ? 'border-amber-200 opacity-75' : 'border-navy-100 hover:shadow-card-hover'}`}>

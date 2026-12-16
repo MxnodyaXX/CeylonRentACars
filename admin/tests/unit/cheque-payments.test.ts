@@ -50,7 +50,7 @@ describe('cheques', () => {
     // the receipt: no Cheque box on the picture → "Other", with the cheque written in
     expect(paymentReceiptFor(get(), v, get().payments![0].id)).toMatchObject({ method: 'other', methodText: 'Cheque', reference: '004512' })
     // the "cleared" text goes instead of the usual payment text — a moment later, once its receipt link is ready
-    await new Promise((r) => setTimeout(r, 3500))
+    await vi.waitFor(() => expect(sent.some((x) => x.category === 'chequeCleared')).toBe(true), { timeout: 10000 })   // sent after 2.5 s + loading the PDF library
     expect(sent.find((s) => s.category === 'chequeCleared')?.text).toContain('has cleared. Your payment is confirmed.')
   })
 

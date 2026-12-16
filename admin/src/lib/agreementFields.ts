@@ -10,7 +10,7 @@
    ===================================================================== */
 import type { Booking, Driver, Owner, PartnerApplication, Vehicle } from '../types';
 import type { AgreementKind } from './agreementDocs';
-import { FIELDS as BOOKING_FIELDS, INVOICE_GROUP, agreementValues } from './agreementTemplate';
+import { BANK_GROUP, FIELDS as BOOKING_FIELDS, INVOICE_GROUP, agreementValues } from './agreementTemplate';
 
 export interface DocField { key: string; label: string; group: string }
 
@@ -62,7 +62,7 @@ const DRIVER: DocField[] = [
 ];
 
 /** a renter agreement can use every booking field the e-agreement uses (not the invoice-only ones) */
-const RENTER: DocField[] = BOOKING_FIELDS.filter((f) => f.group !== INVOICE_GROUP && f.key !== 'chargeBreakdown').map((f) => ({ key: f.key, label: f.label, group: f.group }));
+const RENTER: DocField[] = BOOKING_FIELDS.filter((f) => f.group !== INVOICE_GROUP && f.group !== BANK_GROUP && f.key !== 'chargeBreakdown').map((f) => ({ key: f.key, label: f.label, group: f.group }));
 
 export const fieldsFor = (kind: AgreementKind): DocField[] =>
   [...COMMON, ...(kind === 'owner' ? OWNER : kind === 'driver' ? DRIVER : RENTER.filter((f) => !COMMON.some((c) => c.key === f.key)))];

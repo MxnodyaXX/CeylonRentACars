@@ -12,6 +12,8 @@ import type { Booking, Owner, PaymentEntry, Vehicle } from '../types';
 import { bookingNo, depositDue, depositHeld, dueAtPickup, finalBillCharges, ledgerOf, priceBreakdown } from './bookingRecord';
 import { durationLabel } from './rentalPeriod';
 import { fullDayRate } from './partDay';
+import { earlierKm } from './exchange';
+import { tripKmProvider } from './tripKm';
 import { supabase, supabaseEnabled } from './supabase';
 import { DEFAULT_POLICIES, rentalAgreementHtml } from './printAgreement';
 import { askSignatory, signatureValues, type StaffSignature } from './signatures';
@@ -192,6 +194,16 @@ const SUMMARY_TABLE_SAMPLE = JSON.stringify({ rows: [
 /** Fields only the invoice offers (Invoice design) */
 export const INVOICE_GROUP = 'Invoice';
 
+/** The company's own bank account, for the customer to pay into: typed once (Invoice design → Company bank details),
+ *  the same on every document. (The owner's bank on the Word agreements is bankName… — another thing.) */
+export const BANK_GROUP = 'Company bank details';
+export const BANK_FIELDS: TplField[] = [
+  { key: 'companyBankName', label: 'Bank name', group: BANK_GROUP, sample: 'Sample Bank' },
+  { key: 'companyAccountName', label: 'Account name', group: BANK_GROUP, sample: 'Sample Account Name' },
+  { key: 'companyAccountNo', label: 'Account number', group: BANK_GROUP, sample: '0000 0000 0000' },
+  { key: 'companyBankBranch', label: 'Branch', group: BANK_GROUP, sample: 'Sample Branch' },
+];
+
 export const FIELDS: TplField[] = [
   // Invoice — money with two decimals (90,000.00), like a printed invoice
   { key: 'invoiceNo', label: 'Invoice no.', group: INVOICE_GROUP, sample: 'INV-2026-K3F9' },
@@ -227,12 +239,17 @@ export const FIELDS: TplField[] = [
   // the deposit (and any overpayment) going back to the customer
   { key: 'afterDepositLabel', label: 'After the deposit — wording (Payable / Deposit balance receivable)', group: INVOICE_GROUP, sample: 'Payable After Security Deposit' },
   { key: 'afterDepositAmount', label: 'After the deposit — amount (to pay, or to give back)', group: INVOICE_GROUP, sample: '36,900.00' },
+  ...BANK_FIELDS,
   // Agreement
   { key: 'agreementNo', label: 'Agreement no. (booking no.)', group: 'Agreement', sample: 'CRC-2026-K3F9' },
   { key: 'bookingRef', label: 'Booking ref', group: 'Agreement', sample: 'CRC-2026-K3F9' },
   { key: 'today', label: "Today's date", group: 'Agreement', sample: '17 Nov 2026' },
   { key: 'staff', label: 'Printed by (staff)', group: 'Agreement', sample: 'Manodya' },
   { key: 'signedBy', label: 'Authorized by (name of whoever signs for the company)', group: 'Agreement', sample: 'Dinithi' },
+  { key: 'agreementDate', label: 'Agreement date (the handover, else today)', group: 'Agreement', sample: '20 Dec 2026' },
+  { key: 'agreementDay', label: 'Agreement date — day (20th)', group: 'Agreement', sample: '20th' },
+  { key: 'agreementMonth', label: 'Agreement date — month', group: 'Agreement', sample: 'December' },
+  { key: 'agreementYear', label: 'Agreement date — last two digits of the year', group: 'Agreement', sample: '26' },
   // Customer
   { key: 'customerName', label: 'Full name', group: 'Customer', sample: 'Janaka Ranga Thilakarathne' },
   { key: 'nic', label: 'NIC / Passport no.', group: 'Customer', sample: '199012345678' },
@@ -272,6 +289,8 @@ export const FIELDS: TplField[] = [
   { key: 'tripType', label: 'Trip type (Self drive / With driver)', group: 'Rental', sample: 'Self drive' },
   { key: 'duration', label: 'Duration', group: 'Rental', sample: '4 days' },
   { key: 'rate', label: 'Rate', group: 'Rental', sample: 'Rs 8,500 a day' },
+  { key: 'rateAmount', label: 'Rate without “Rs” (8,500 a day)', group: 'Rental', sample: '8,500 a day' },
+  { key: 'termType', label: 'Short Term / Long Term (monthly, or 30 days and more)', group: 'Rental', sample: 'Short Term' },
   { key: 'dailyRate', label: 'Daily rate (Rs …)', group: 'Rental', sample: 'Rs 8,500' },
   { key: 'includedKm', label: 'Included km', group: 'Rental', sample: '400' },
   { key: 'extraKmRate', label: 'Extra km rate (number)', group: 'Rental', sample: '50' },
@@ -287,6 +306,7 @@ export const FIELDS: TplField[] = [
   { key: 'advanceReceipt', label: 'Advance receipt / reference', group: 'Payment', sample: 'Receipt 1043 · 12 Nov 2026 · Bank transfer' },
   { key: 'balance', label: 'Balance due (number)', group: 'Payment', sample: '24,000' },
   { key: 'deposit', label: 'Security deposit (number)', group: 'Payment', sample: '25,000' },
+  { key: 'depositAgreed', label: 'Security deposit agreed (number — received or still due)', group: 'Payment', sample: '50,000' },
   { key: 'depositText', label: 'Security deposit (as text)', group: 'Payment', sample: 'Rs 25,000 cash' },
   { key: 'depositReceipt', label: 'Deposit receipt / reference', group: 'Payment', sample: 'Receipt 1051 · 20 Dec 2026 · Cash' },
   { key: 'paymentMethod', label: 'Payment method', group: 'Payment', sample: 'Cash' },
@@ -300,6 +320,9 @@ export const FIELDS: TplField[] = [
   { key: 'returnOdometer', label: 'Odometer at return', group: 'Handover', sample: '' },
   { key: 'returnFuel', label: 'Fuel at return', group: 'Handover', sample: '' },
   { key: 'returnDamage', label: 'Damage noted at return', group: 'Handover', sample: '' },
+  { key: 'returnedOn', label: 'Date the car came back', group: 'Handover', sample: '' },
+  { key: 'kmDriven', label: 'Total km driven', group: 'Handover', sample: '' },
+  { key: 'returnCondition', label: 'Condition at return (Good — returned with no damage noted)', group: 'Handover', sample: '' },
   ...TERM_FIELDS,
 ];
 
@@ -497,7 +520,25 @@ export function agreementValues(b: Booking, vehicle: Vehicle | undefined, extra:
   const perDay = type !== 'Daily' || !b.totalDays ? 0 : (b.partDayAmount ?? 0) > 0 ? fullDayRate(b) : b.totalAmount / b.totalDays;
   const rows = p.lines.map((l) => ({ label: l.label, detail: l.detail, amount: l.amount, group: l.group }));
   const money = (n: number) => `${n < 0 ? '− ' : ''}Rs ${num(Math.abs(n))}`;
+  // signed at the handover: a reprint later keeps that date
+  const signed = new Date(pick?.at || Date.now()), dd = signed.getDate();
+  const nth = dd % 10 === 1 && dd !== 11 ? 'st' : dd % 10 === 2 && dd !== 12 ? 'nd' : dd % 10 === 3 && dd !== 13 ? 'rd' : 'th';
+  const longDay = (x: Date) => x.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  // every car of the trip (exchanges, replacements), like the invoice
+  const trip = ret ? tripKmProvider.of?.(b) : undefined;
+  const driven = !ret ? undefined : trip ? trip.total : pick?.odometer != null && ret.odometer != null ? ret.odometer - pick.odometer + earlierKm(b) : undefined;
   return {
+    agreementDate: longDay(signed),
+    agreementDay: `${dd}${nth}`,
+    agreementMonth: signed.toLocaleDateString('en-GB', { month: 'long' }),
+    agreementYear: String(signed.getFullYear()).slice(-2),
+    rateAmount: rate.replace(/^Rs /, ''),
+    termType: type === 'Monthly' || b.totalDays >= 30 ? 'Long Term' : 'Short Term',
+    depositAgreed: !b.depositType || b.depositType === 'cash' ? ((b.depositAmount ?? 0) + depositDue(b) > 0 ? num((b.depositAmount ?? 0) + depositDue(b)) : '') : '',
+    returnedOn: ret?.at ? longDay(new Date(ret.at)) : '',
+    kmDriven: num(driven ?? undefined),
+    // which damage is minor or major is for whoever checks the car — only "Good" is known
+    returnCondition: !ret ? '' : !ret.damage?.trim() && !Object.values(ret.items ?? {}).some((x) => x === false) ? 'Good' : 'To be checked',
     agreementNo: bookingNo(b),
     bookingRef: bookingNo(b),
     today: dNice(new Date().toISOString()),
@@ -669,17 +710,20 @@ export async function loadDesignLibrary(doc: DocKind = 'agreement'): Promise<Sav
   });
 }
 
-async function readLibraryValue(doc: DocKind): Promise<{ items?: unknown[]; uses?: InvoiceUses } | null> {
+type LibraryValue = { items?: unknown[]; uses?: InvoiceUses; bank?: Record<string, string> };
+async function readLibraryValue(doc: DocKind): Promise<LibraryValue | null> {
   if (!supabaseEnabled) { try { return JSON.parse(localStorage.getItem(DOCS[doc].libLocal) || 'null'); } catch { return null; } }
   const { data, error } = await supabase.from('app_settings').select('value').eq('key', DOCS[doc].lib).maybeSingle();
   if (error) throw error;
-  return (data?.value as { items?: unknown[]; uses?: InvoiceUses } | null) ?? null;
+  return (data?.value as LibraryValue | null) ?? null;
 }
 
-async function writeDesignLibrary(items: SavedDesign[], doc: DocKind, uses?: InvoiceUses): Promise<void> {
-  // the choice of which template prints when stays as it was unless it's being changed
-  const keep = uses ?? (await readLibraryValue(doc).catch(() => null))?.uses;
-  const value = { items, ...(keep ? { uses: keep } : {}) }, at = new Date().toISOString();
+async function writeDesignLibrary(items: SavedDesign[], doc: DocKind, uses?: InvoiceUses, bank?: Record<string, string>): Promise<void> {
+  // which template prints when, and the bank details, stay as they were unless they're being changed
+  // (can't read them → nothing is saved, rather than losing them)
+  const now = await readLibraryValue(doc);
+  const keep = uses ?? now?.uses, keepBank = bank ?? now?.bank;
+  const value = { items, ...(keep ? { uses: keep } : {}), ...(keepBank ? { bank: keepBank } : {}) }, at = new Date().toISOString();
   if (!supabaseEnabled) { localStorage.setItem(DOCS[doc].libLocal, JSON.stringify(value)); return; }
   const { error } = await supabase.from('app_settings').upsert({ key: DOCS[doc].lib, value, updated_at: at }, { onConflict: 'key' });
   if (error) throw error;
@@ -737,6 +781,19 @@ export async function loadInvoiceUses(): Promise<InvoiceUses> {
 export async function saveInvoiceUses(uses: InvoiceUses): Promise<void> {
   await writeDesignLibrary(await loadDesignLibrary('invoice'), 'invoice', uses);
 }
+/** The company's bank details as field values — kept with the saved invoice templates, so whoever may design the invoice may set them */
+export async function loadCompanyBank(): Promise<Record<string, string>> {
+  const b = (await readLibraryValue('invoice'))?.bank ?? {};
+  return Object.fromEntries(BANK_FIELDS.map((f) => [f.key, String(b[f.key] ?? '')]));
+}
+export async function saveCompanyBank(bank: Record<string, string>): Promise<void> {
+  const b = Object.fromEntries(BANK_FIELDS.map((f) => [f.key, (bank[f.key] ?? '').trim()]));
+  await writeDesignLibrary(await loadDesignLibrary('invoice'), 'invoice', undefined, b);
+}
+/** a design that prints the company's bank details */
+export const usesCompanyBank = (t: Pick<AgreementTemplate, 'elements'> | null | undefined) =>
+  !!t?.elements.some((e) => BANK_FIELDS.some((f) => (e.text ?? '').includes(f.key)));
+
 /** The invoice design for this booking: the saved template for its case, else the invoice in use */
 export async function invoiceTemplateFor(b: Booking, vehicle?: Vehicle): Promise<AgreementTemplate | null> {
   const lib = await loadDesignLibrary('invoice').catch(() => [] as SavedDesign[]);
@@ -980,8 +1037,9 @@ export async function printBookingAgreement(b: Booking, vehicle: Vehicle | undef
     void import('../store/useToast').then(({ toast }) => toast.error('Agreement not opened', 'Allow pop-ups for this site and try again.'));
     return false;
   }
+  const bank = usesCompanyBank(t) ? await loadCompanyBank().catch(() => ({})) : {};
   const html = t && t.pages.length
-    ? agreementHtml(t, { ...applyTerms(agreementValues(b, vehicle, extra), t.terms), ...signatureValues(sig) }, `Rental agreement ${bookingNo(b)}`)
+    ? agreementHtml(t, { ...applyTerms(agreementValues(b, vehicle, extra), t.terms), ...bank, ...signatureValues(sig) }, `Rental agreement ${bookingNo(b)}`)
     : rentalAgreementHtml(b, vehicle, extra.staff);
   w.document.open(); w.document.write(html); w.document.close();
   return true;
@@ -996,7 +1054,8 @@ export const needsCompanySignature = (t: Pick<AgreementTemplate, 'pages' | 'elem
  * Lays out a page whose tables grow with the booking, in the print window (where the real sizes are known):
  *  1. each table takes the height its rows need (at least its box);
  *  2. everything placed below a table moves down by as much as the table grew;
- *  3. whatever no longer fits above the footer goes to a new page (with the header and footer) —
+ *  3. when that is only a little too long, the gaps close up and the content shrinks slightly to stay on one page;
+ *  4. otherwise whatever no longer fits above the footer goes to a new page (with the header and footer) —
  *     a table is split between its rows, its heading row repeated on the new page.
  * Things placed in the footer area itself stay where they are. Nothing overlaps.
  */
@@ -1016,6 +1075,25 @@ const FLOW_SCRIPT = `
     els.forEach(function(t){var g=t.H-t.h;if(t.pin||g<=0.05)return;var edge=t.y+t.h-0.5;
       els.forEach(function(e){if(e!==t&&!e.pin&&e.y>=edge)e.vy+=g;});});
     var flow=els.filter(function(e){return !e.pin;}).sort(function(a,b){return a.vy-b.vy||a.n.offsetLeft-b.n.offsetLeft;});
+    /* a little too long for the page: close up the gaps between the blocks, then shrink slightly (to 88% at most),
+       so a line or two doesn't start a second page. More than that: new pages, as below. */
+    function fitOne(){
+      if(!flow.length)return false;
+      var top=flow[0].vy,end=Math.max.apply(null,flow.map(function(e){return e.vy+e.H;})),need=end-BOT;
+      if(need<=0.1)return false;
+      var MIN=1.5,gaps=[],slack=0,reach=-1e9;
+      flow.forEach(function(e,i){var g=i?e.vy-reach-MIN:0;if(g>0){gaps.push({from:e.vy,g:g});slack+=g;}reach=Math.max(reach,e.vy+e.H);});
+      var k=slack>0?Math.min(1,need/slack):0,s=Math.min(1,(BOT-top)/(end-slack*k-top));
+      if(!(s>=0.88))return false;
+      var cx=parseFloat(first.style.width)/2;
+      flow.forEach(function(e){
+        var y=e.vy;gaps.forEach(function(q){if(e.vy>=q.from)y-=q.g*k;});
+        e.n.style.top=(top+(y-top)*s)+'mm';
+        if(s<1){e.n.style.left=(cx+(parseFloat(e.n.style.left)-cx)*s)+'mm';e.n.style.transformOrigin='0 0';e.n.style.transform='scale('+s+')';}
+      });
+      return true;
+    }
+    if(fitOne())return;
     function newPage(){var s=document.createElement('section');s.className='page';s.style.cssText=first.style.cssText;
       kids(first,'.hf').forEach(function(h){s.appendChild(h.cloneNode(true));});
       last.parentNode.insertBefore(s,last.nextSibling);last=s;return s;}

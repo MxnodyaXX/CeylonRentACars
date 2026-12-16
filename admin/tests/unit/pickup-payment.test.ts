@@ -22,7 +22,8 @@ describe('payment at the pickup', () => {
     s.recordPayment('p1', { kind: 'Deposit received', amount: 50000, method: 'Cash', by: 'Thisaga', atPickup: true, toVerify: true, silent: true })
     s.recordHandover('p1', 'pickup', list as never)
     // sent a moment later, with the handover receipt
-    await new Promise((r) => setTimeout(r, 3500))
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0), { timeout: 10000 })   // sent after 2.5 s + loading the PDF library
+    await new Promise((r) => setTimeout(r, 300))   // and nothing more follows
     expect(sent).toHaveLength(1)
     expect(sent[0].category).toBe('vehicleHandedOver')
     expect(sent[0].text).toContain('Your rental has started on 3 Dec 2026')
