@@ -266,3 +266,45 @@ describe('moveStartCarDate', () => {
     expect(st().moveStartCarDate(id, ex.id, at('2026-07-05T09:00:00'), 'Staff')).toMatch(/not free/)
   })
 })
+
+describe('changing the cars of a planned trip', () => {
+  it('another stand-in: its owner earns its rate, the first one earns nothing, the history says old → new', () => {
+    const { id } = setup()
+    expect(plan(id)).toBeNull()
+    const ex = book(id).exchanges![0]
+    expect(st().assignStartCar(id, ex.id, 'vC', 'Staff')).toBeNull()
+    expect(carNow(book(id))).toBe('vC')
+    expect(legsOf(book(id)).map((l) => [l.vehicleId, l.days, l.payout])).toEqual([['vC', 2, 14000], ['vA', 8, 80000]])
+    expect(st().commissions.find((c) => c.id === ex.commissionId)).toMatchObject({ vehicleId: 'vC', ownerPayout: 14000 })
+    expect(book(id).activity!.at(-1)!.text).toMatch(/DAYZ-01\) → .*CCC-3333/)
+    // the first stand-in is free again for those days
+    expect(st().isVehicleAvailable('vB', '2026-07-01', '2026-07-03', undefined, '09:00', '09:00')).toBe(true)
+  })
+
+  it('another booked car, even when the old one is off the road: same price and share, paid to the new owner', () => {
+    const { id } = setup()
+    expect(plan(id)).toBeNull()
+    useStore.setState({ vehicles: st().vehicles.map((v) => (v.id === 'vA' ? { ...v, status: 'Maintenance' as const } : v)) })
+    expect(st().changeBookedCar(id, 'vC', 'Staff')).toBeNull()
+    const b = book(id)
+    expect(b).toMatchObject({ vehicleId: 'vC', totalAmount: 100000 })
+    expect(b.exchanges![0]).toMatchObject({ fromVehicleId: 'vB', toVehicleId: 'vC', planned: true })
+    expect(legsOf(b).map((l) => [l.vehicleId, l.days, l.payout])).toEqual([['vB', 2, 16000], ['vC', 8, 80000]])
+    expect(st().commissions.filter((c) => c.bookingId === id)).toHaveLength(2)
+    expect(own('oA').pendingPayout).toBe(0)
+    expect(own('oB').pendingPayout).toBe(16000 + 80000 + 32000)
+    expect(veh('vA').status).toBe('Maintenance')
+    expect(veh('vC').status).toBe('Reserved')
+    expect(st().isVehicleAvailable('vC', '2026-07-05', '2026-07-06', undefined, '10:00', '18:00')).toBe(false)
+  })
+
+  it('refuses a busy car, the stand-in itself, and the car the customer already has', () => {
+    const { id } = setup()
+    expect(plan(id)).toBeNull()
+    expect(st().changeBookedCar(id, 'vB', 'Staff')).toMatch(/remove the start car/)
+    st().addBooking(makeBookingInput({ vehicleId: 'vC', startDate: '2026-07-06', endDate: '2026-07-07', startTime: '09:00', endTime: '09:00', totalDays: 1, totalAmount: 7000 }))
+    expect(st().changeBookedCar(id, 'vC', 'Staff')).toMatch(/not free/)
+    st().startBooking(id)
+    expect(st().assignStartCar(id, book(id).exchanges![0].id, 'vC', 'Staff')).toMatch(/already has/)
+  })
+})

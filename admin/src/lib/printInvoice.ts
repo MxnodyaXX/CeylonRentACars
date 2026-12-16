@@ -8,7 +8,7 @@ import { bookingNo, depositDue, depositHeld, dueAtPickup, ledgerOf, priceBreakdo
 import { isBillPending } from './billing';
 import { earlierKm } from './exchange';
 import { tripKmProvider } from './tripKm';
-import { agreementHtml, agreementValues, invoiceTemplateFor, loadCompanyBank, needsCompanySignature, usesCompanyBank, type AgreementTemplate } from './agreementTemplate';
+import { agreementHtml, agreementValues, companyBankFor, invoiceTemplateFor, needsCompanySignature, type AgreementTemplate } from './agreementTemplate';
 import { askSignatory, defaultSignature, signatureValues, type StaffSignature } from './signatures';
 import { toast } from '../store/useToast';
 import { useAuthStore } from '../store/useAuthStore';
@@ -126,7 +126,7 @@ export async function designedInvoiceHtml(b: Booking, vehicle?: Vehicle,
     // a design with a payment summary: the stamp sits on the summary (and moves with it); otherwise over the page
     const onSummary = paid && t.elements.some((e) => e.kind === 'summaryTable');
     const signer = sig !== undefined ? sig : needsCompanySignature(t) ? await defaultSignature().catch(() => null) : null;
-    const bank = usesCompanyBank(t) ? await loadCompanyBank().catch(() => ({})) : {};
+    const bank = await companyBankFor(t);
     const values = { ...agreementValues(b, vehicle, { staff: useAuthStore.getState().currentUser?.name ?? '' }), ...bank, ...signatureValues(signer), ...(onSummary ? { paidStamp: stampSrc() } : {}) };
     const html = agreementHtml(t, values, `${invoiceNo(b)} — ${b.customerName}`);
     return paid && !onSummary ? withPaidStamp(html) : html;

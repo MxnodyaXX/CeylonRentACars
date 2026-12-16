@@ -72,7 +72,9 @@ export function mainCommission(commissions: Commission[], b: Booking): Commissio
   const legIds = new Set((b.exchanges ?? []).map((e) => e.commissionId));
   // breakdown swap rows ("sw-…": a replacement's earnings, or an amount an owner owes back) are never the main one
   const rows = commissions.filter((c) => c.bookingId === b.id && !legIds.has(c.id) && !c.id.startsWith('sw-'));
-  return rows.find((c) => c.vehicleId === b.vehicleId) ?? rows[0];
+  // (a removed plan leaves its row behind at nothing — a row with money comes first)
+  const live = rows.filter((c) => c.totalIncome || c.ownerPayout);
+  return live.find((c) => c.vehicleId === b.vehicleId) ?? rows.find((c) => c.vehicleId === b.vehicleId) ?? live[0] ?? rows[0];
 }
 
 /** The payout row that a car's part of this booking is paid from (its latest leg) */
@@ -157,8 +159,8 @@ export const carNow = (b: Booking) => pendingStartCar(b)?.fromVehicleId || b.veh
 /** Money for a planned start: each stand-in's owner earns its daily rent for its days (a car not
  *  chosen yet — vehicleId '' — earns nothing until it is); the booked car keeps its share of the
  *  booking (`bookedPayout`, its owner payout for the whole booking) for the days that are left.
- *  `steps[i].at` is when stand-in i is changed for the next car. */
-export function planMoney(b: Booking, steps: { at: string; rate: number }[], bookedPayout?: number) {
+ *  `steps[i].at` is when stand-in i is changed for the next car; `days` fixes a part already done. */
+export function planMoney(b: Booking, steps: { at: string; rate: number; days?: number }[], bookedPayout?: number) {
   const [whole] = baseLegs({ ...b, exchanges: undefined });
   const T = Math.max(1, b.totalDays);
   const P = bookedPayout ?? whole.payout;
@@ -168,7 +170,7 @@ export function planMoney(b: Booking, steps: { at: string; rate: number }[], boo
     const at = new Date(st.at);
     const raw = at.getTime() >= endMs ? T
       : rentalDays(b.startDate, at.toLocaleDateString('en-CA'), b.startTime, at.toTimeString().slice(0, 5));
-    const cum = Math.min(T, Math.max(i === 0 ? 1 : prev, raw));
+    const cum = Math.min(T, st.days !== undefined ? prev + st.days : Math.max(i === 0 ? 1 : prev, raw));
     const days = cum - prev; prev = cum;
     return { days, revenue: Math.round((whole.revenue * days) / T), payout: Math.round(st.rate * days) };
   });

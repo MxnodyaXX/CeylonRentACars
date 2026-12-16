@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import { AlertCircle, ArrowRight, CalendarClock } from 'lucide-react';
+import { AlertCircle, ArrowLeftRight, ArrowRight, CalendarClock } from 'lucide-react';
 import Modal from './Modal';
-import { useStore } from '../../store/useStore';
+import { unavailableReason, useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
-import { FUEL_LEVELS } from '../../lib/bookingRecord';
+import { bookingNo, FUEL_LEVELS } from '../../lib/bookingRecord';
 import { pendingStartCar, plannedSteps } from '../../lib/exchange';
 import Select from './Select';
-import { isOutOfUse } from '../../lib/vehicleStatus';
+import SwapVehicleModal from './SwapVehicleModal';
+import PlanCarsModal from './PlanCarsModal';
+import { isOutOfUse, outOfUseText } from '../../lib/vehicleStatus';
 import type { Booking } from '../../types';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -25,12 +27,18 @@ function Fuel({ value, onChange }: { value: string; onChange: (v: string) => voi
 
 const fmt = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
 
-/** The planned cars of a booking that starts with stand-ins — a part left "to decide later" gets a car picker */
+/** The planned cars of a booking that starts with stand-ins: each date and each car can be changed
+ *  (not the car the customer already has); a part left "to decide later" gets a car picker straight away */
 export function StartCarPlan({ booking: b }: { booking: Booking }) {
-  const { vehicles, isVehicleAvailable, assignStartCar, moveStartCarDate } = useStore();
+  const { vehicles, isVehicleAvailable, assignStartCar, changeBookedCar, moveStartCarDate } = useStore();
   const [editing, setEditing] = useState<{ id: string; at: string } | null>(null);
   const by = useAuthStore((s) => s.currentUser?.name) ?? 'Staff';
+  const mayChange = useAuthStore((s) => s.currentUser?.role !== 'staff' || s.can('canBookEdit'));
   const [pick, setPick] = useState<Record<string, string>>({});
+  const [changing, setChanging] = useState('');          // the part whose car is being changed ('booked' = the last one)
+  const mayPlan = useAuthStore((s) => s.currentUser?.role === 'admin' || (s.currentUser?.role === 'staff' && s.can('canBookEdit')));
+  const [planning, setPlanning] = useState(false);
+  const [first, setFirst] = useState<Booking | null>(null);   // the booking on the chosen car, being moved off it first
   const [error, setError] = useState('');
   const exs = b.exchanges ?? [];
   const steps = plannedSteps(b);
@@ -38,6 +46,63 @@ export function StartCarPlan({ booking: b }: { booking: Booking }) {
   const car = (id: string) => { const v = vehicles.find((x) => x.id === id); return v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : ''; };
   const booked = car(b.vehicleId);
   const local = (iso?: string) => { const d = iso ? new Date(iso) : null; return d ? { date: d.toLocaleDateString('en-CA'), time: d.toTimeString().slice(0, 5) } : { date: b.startDate, time: b.startTime }; };
+  const lastAt = steps[steps.length - 1].at;
+  const bookedOff = vehicles.find((v) => v.id === b.vehicleId);
+  // every car for one part of the trip, the free ones first; the others say why they can't be used
+  type Part = { date: string; time?: string };
+  const FREE = 'Free for this part', BUSY = 'Booked for this part', HERE = 'Already in this trip', OFF = 'Out of use';
+  const order = [FREE, BUSY, HERE, OFF];
+  const carsFor = (a: Part, z: Part, current: string, nextTo: (string | undefined)[]) => vehicles.filter((v) => v.id !== current)
+    .map((v) => ({ v, state: nextTo.includes(v.id) ? HERE : isOutOfUse(v.status) ? OFF
+      : isVehicleAvailable(v.id, a.date, z.date, b.id, a.time, z.time) ? FREE : BUSY }))
+    .sort((x, y) => order.indexOf(x.state) - order.indexOf(y.state) || `${x.v.brand} ${x.v.model}`.localeCompare(`${y.v.brand} ${y.v.model}`));
+  const picker = (key: string, a: Part, z: Part, current: string, nextTo: (string | undefined)[], use: (id: string) => string | null) => {
+    const cars = carsFor(a, z, current, nextTo);
+    const free = cars.filter((c) => c.state === FREE).length;
+    const picked = cars.find((c) => c.v.id === pick[key]);
+    const clash = picked?.state === BUSY ? unavailableReason(picked.v.id, a.date, z.date, a.time, z.time) : null;
+    const till = (ms: number) => fmt(new Date(ms).toISOString());
+    return (
+      <span className="w-full space-y-1.5">
+        <span className="flex gap-1.5 items-center">
+          <span className="flex-1 min-w-0">
+            <Select searchable searchPlaceholder="Search model or number…" value={pick[key] ?? ''} onChange={(id) => { setPick({ ...pick, [key]: id }); setError(''); }}
+                    placeholder={`Choose a car — ${free} free, ${cars.length} in all…`}
+                    options={cars.map(({ v, state }) => ({ value: v.id, label: `${v.brand} ${v.model}`, group: state,
+                      sub: `${v.vehicleNumber} · Rs ${v.dailyRent.toLocaleString()}/day${state === OFF ? ` · ${v.status}` : ''}` }))} />
+          </span>
+          <button type="button" className="btn-primary !py-1 text-xs disabled:opacity-50" disabled={picked?.state !== FREE} onClick={() => {
+            const err = use(pick[key]);
+            setError(err ?? '');
+            if (!err) { setChanging(''); setPick({ ...pick, [key]: '' }); }
+          }}>Use it</button>
+          {current && <button type="button" className="text-navy-400 hover:text-navy-700" onClick={() => { setChanging(''); setPick({ ...pick, [key]: '' }); setError(''); }}>Cancel</button>}
+        </span>
+        {picked && picked.state !== FREE && (
+          <span className="block rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-2 text-amber-800 space-y-1.5">
+            <span className="block">
+              {picked.state === OFF ? <><b>{picked.v.vehicleNumber}</b> is {outOfUseText(picked.v.status)}. Set it back to Available in Vehicles first.</>
+                : picked.state === HERE ? <><b>{picked.v.vehicleNumber}</b> is already used next to this part. To keep it longer, change the date instead.</>
+                : clash?.kind === 'booking' ? <><b>{picked.v.vehicleNumber}</b> is booked for <b>{clash.booking.customerName}</b> ({bookingNo(clash.booking)}) from {till(clash.fromMs)} to {till(clash.untilMs)}.</>
+                : clash?.kind === 'breakdown' ? <><b>{picked.v.vehicleNumber}</b> is the replacement car for {clash.ref} until {till(clash.untilMs)}.</>
+                : <><b>{picked.v.vehicleNumber}</b> is not free for this part of the trip.</>}
+            </span>
+            {mayChange && clash?.kind === 'booking' && clash.booking.status === 'Confirmed' && (
+              <button type="button" className="btn-secondary !py-1 text-xs inline-flex items-center gap-1.5" onClick={() => setFirst(clash.booking)}>
+                <ArrowLeftRight size={13} /> Move {clash.booking.customerName.split(' ')[0]}'s booking to another car first
+              </button>
+            )}
+          </span>
+        )}
+      </span>
+    );
+  };
+  const changeBtn = (key: string) => mayChange && changing !== key && (
+    <button type="button" className="font-semibold text-sky-700 underline hover:text-sky-900" onClick={() => { setChanging(key); setError(''); }}>Change car</button>
+  );
+  // a "priced by the cars used" charge names the car it was worked out for
+  const oldPrice = (b.charges ?? []).find((c) => c.status === 'Charged' && c.note?.startsWith('Car change — priced by the cars used')
+    && !exs.some((e) => { const n = vehicles.find((v) => v.id === e.fromVehicleId)?.vehicleNumber; return !!n && c.note!.includes(n); }));
   return (
     <div className="space-y-1.5">
       <p className="font-semibold flex items-center gap-1.5"><CalendarClock size={13} /> Cars for this trip</p>
@@ -46,7 +111,8 @@ export function StartCarPlan({ booking: b }: { booking: Booking }) {
           const i = exs.indexOf(e);
           const fromIso = i > 0 ? exs[i - 1].at : undefined;
           const a = local(fromIso), z = local(e.at);
-          const free = e.fromVehicleId ? [] : vehicles.filter((v) => v.id !== b.vehicleId && !isOutOfUse(v.status) && isVehicleAvailable(v.id, a.date, z.date, b.id, a.time, z.time));
+          const withCustomer = b.status === 'Ongoing' && e === steps[0] && !!e.fromVehicleId;
+          const choosing = !e.fromVehicleId || (changing === e.id && !withCustomer);
           return (
             <li key={e.id} className="flex flex-wrap items-center gap-1.5">
               <span>{fromIso ? fmt(fromIso) : 'Start'} → </span>
@@ -63,28 +129,25 @@ export function StartCarPlan({ booking: b }: { booking: Booking }) {
                 <button type="button" title="Change this date" className="underline decoration-dotted hover:text-sky-700" onClick={() => setEditing({ id: e.id, at: toLocal(new Date(e.at)) })}>{fmt(e.at)}</button>
               )}
               <span>:</span>
-              {e.fromVehicleId ? <b>{car(e.fromVehicleId)}</b> : (
-                <>
-                  <b className="text-red-600">car not chosen yet</b>
-                  <span className="w-full flex gap-1.5 items-center">
-                    <span className="flex-1 min-w-0">
-                      <Select searchable value={pick[e.id] ?? ''} onChange={(id) => { setPick({ ...pick, [e.id]: id }); setError(''); }}
-                              placeholder={free.length ? `Choose from ${free.length} free car${free.length === 1 ? '' : 's'}…` : 'No car is free then'}
-                              options={free.map((v) => ({ value: v.id, label: `${v.brand} ${v.model}`, sub: `${v.vehicleNumber} · Rs ${v.dailyRent.toLocaleString()}/day` }))} />
-                    </span>
-                    <button type="button" className="btn-primary !py-1 text-xs" disabled={!pick[e.id]} onClick={() => {
-                      const err = assignStartCar(b.id, e.id, pick[e.id], by);
-                      if (err) setError(err);
-                    }}>Use it</button>
-                  </span>
-                </>
-              )}
+              {e.fromVehicleId ? <b>{car(e.fromVehicleId)}</b> : <b className="text-red-600">car not chosen yet</b>}
+              {withCustomer ? <span className="text-sky-700">(with the customer now)</span> : e.fromVehicleId && changeBtn(e.id)}
+              {choosing && picker(e.id, a, z, e.fromVehicleId, [b.vehicleId, exs[i - 1]?.fromVehicleId, exs[i + 1]?.fromVehicleId], (id) => assignStartCar(b.id, e.id, id, by))}
             </li>
           );
         })}
-        <li>From {fmt(steps[steps.length - 1].at)}: <b>{booked}</b> (the booked car)</li>
+        <li className="flex flex-wrap items-center gap-1.5">
+          <span>From {fmt(lastAt)}:</span> <b>{booked}</b> <span>(the booked car)</span>
+          {changeBtn('booked')}
+          {bookedOff && isOutOfUse(bookedOff.status) && <span className="text-red-600 font-semibold">{outOfUseText(bookedOff.status)} — choose another car</span>}
+          {changing === 'booked' && picker('booked', local(lastAt), { date: b.endDate, time: b.endTime }, b.vehicleId, [steps[steps.length - 1].fromVehicleId],
+            (id) => changeBookedCar(b.id, id, by))}
+        </li>
       </ol>
+      {oldPrice && <p className="text-amber-700 flex gap-1.5"><AlertCircle size={13} className="mt-0.5 flex-shrink-0" />The bill still has a price difference worked out for the car before — check it under Charges.</p>}
       {error && <p className="text-red-600 flex gap-1.5"><AlertCircle size={13} className="mt-0.5 flex-shrink-0" />{error}</p>}
+      {mayPlan && <button type="button" className="inline-flex items-center gap-1 font-semibold text-sky-700 underline hover:text-sky-900" onClick={() => setPlanning(true)}><ArrowLeftRight size={12} /> Plan together with other bookings</button>}
+      {planning && <PlanCarsModal booking={b} onClose={() => setPlanning(false)} />}
+      {first && <SwapVehicleModal booking={first} onClose={() => setFirst(null)} />}
     </div>
   );
 }

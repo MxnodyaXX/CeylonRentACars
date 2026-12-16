@@ -7,7 +7,7 @@ import { useCompanyFinance } from '../../lib/companyFinance';
 import { companyShareOf, shareBaseOf, shareBaseParts, shareWorking } from '../../lib/companyShare';
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, ArrowLeft, ArrowLeftRight, ArrowRight, CalendarPlus, Camera, CheckCircle, ClipboardList, Copy, CreditCard, ExternalLink, FileSignature,
+  AlertTriangle, ArrowLeft, ArrowLeftRight, ArrowRight, CalendarClock, CalendarPlus, Camera, CheckCircle, ClipboardList, Copy, CreditCard, ExternalLink, FileSignature,
   Clock, FileText, History, Loader2, Receipt, MessageCircle, MessageSquare, Pencil, Phone, PlayCircle, Plus, Printer, ShieldAlert, ShieldCheck, Star, Trash2, Upload, Wallet, XCircle,
   UserRound,
   Send as SendIcon,
@@ -22,6 +22,7 @@ import ExtendRentalModal from './ExtendRentalModal';
 import SwapVehicleModal from './SwapVehicleModal';
 import ExchangeVehicleModal from './ExchangeVehicleModal';
 import StartCarChangeModal, { StartCarPlan } from './StartCarChangeModal';
+import PlanCarsModal from './PlanCarsModal';
 import BookingBreakdownsTab from '../breakdowns/BookingBreakdownsTab';
 import { legsOf, mainCommission, pendingStartCar } from '../../lib/exchange';
 import { chargedExtraKm } from '../../lib/tripKm';
@@ -120,6 +121,8 @@ function useMay() {
   return {
     // parts of an ability can be switched off one by one (Permissions → Team)
     change: team('canBookEdit'),
+    // plans touch other customers' bookings: the office only, not a car owner
+    plan: isAdmin() || (staff && can('canBookEdit')),
     cancel: team('canBookCancel'),
     edit: isAdmin() || (staff && can('canBookEdit')),
     pay: team('canTakePayments'),
@@ -158,7 +161,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
     // an owner's fixed-amount car has no Payments tab
     return first === 'payments' && om.hides(b) ? (page ? 'vehicle' : 'overview') : first;
   });
-  const [dialog, setDialog] = useState<null | 'pickup' | 'return' | 'recover' | 'bill' | 'extend' | 'swap' | 'exchange' | 'startcar'>(null);
+  const [dialog, setDialog] = useState<null | 'pickup' | 'return' | 'recover' | 'bill' | 'extend' | 'swap' | 'exchange' | 'startcar' | 'plancars'>(null);
 
   if (!b) return null;
   const vehicle = vehicles.find((v) => v.id === b.vehicleId);
@@ -326,6 +329,9 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
       {vehicle && may.change && b.status === 'Confirmed' && (
         <button type="button" onClick={() => setDialog('swap')} className={`${smallBtn} bg-navy-50 text-navy-700 hover:bg-navy-100`}><ArrowLeftRight size={13} /> Swap vehicle</button>
       )}
+      {vehicle && may.plan && (b.status === 'Confirmed' || b.status === 'Ongoing') && (
+        <button type="button" onClick={() => setDialog('plancars')} title="Change this booking's cars by date, together with other bookings" className={`${smallBtn} bg-sky-50 text-sky-800 hover:bg-sky-100 border border-sky-200`}><CalendarClock size={13} /> Plan cars</button>
+      )}
       {vehicle && may.change && b.status === 'Ongoing' && pendingStartCar(b) && (
         <button type="button" onClick={() => setDialog('startcar')} className={`${smallBtn} bg-sky-50 text-sky-800 hover:bg-sky-100 border border-sky-200`}><ArrowLeftRight size={13} /> Change car</button>
       )}
@@ -400,6 +406,7 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
       {dialog === 'extend' && <ExtendRentalModal booking={b} onClose={() => setDialog(null)} />}
       {dialog === 'swap' && <SwapVehicleModal booking={b} onClose={() => setDialog(null)} />}
       {dialog === 'exchange' && <ExchangeVehicleModal booking={b} onClose={() => setDialog(null)} />}
+      {dialog === 'plancars' && <PlanCarsModal booking={b} onClose={() => setDialog(null)} />}
       {dialog === 'startcar' && <StartCarChangeModal booking={b} onClose={() => setDialog(null)} />}
     </>
   );

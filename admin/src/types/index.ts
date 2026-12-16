@@ -982,11 +982,15 @@ export interface AppState {
   /** Confirmed booking: start with stand-in cars, each until its date, then the booked car.
    *  A step's vehicleId may be '' (decide the car later). */
   planStartCar: (bookingId: string, x: { steps: { vehicleId: string; until: string }[]; reason: string; by: string }) => string | null;
-  /** choose the car for a planned part that was left to decide later */
+  /** choose the car for a planned part — one left to decide later, or another car instead of the one chosen */
   assignStartCar: (bookingId: string, exchangeId: string, vehicleId: string, by: string) => string | null;
+  /** another car for the last part of a planned trip (the booked car); the price and the owner's daily share stay */
+  changeBookedCar: (bookingId: string, vehicleId: string, by: string) => string | null;
   /** move a planned car change to another time (the owners' split follows) */
   moveStartCarDate: (bookingId: string, exchangeId: string, at: string, by: string) => string | null;
   cancelStartCar: (bookingId: string, by: string) => string | null;
+  /** change the cars of several bookings together (lib/carPlan) — all are saved, or none; returns what stops it, or null */
+  planCars: (plans: { bookingId: string; parts: { vehicleId: string; until?: string }[] }[], x: { by: string; reason: string }) => Promise<string | null>;
   /** the planned change to the booked car has happened */
   completeStartCar: (bookingId: string, x: { at: string; by: string; location?: string; returned: { odometer: number; fuel: string; damage?: string }; delivered: { odometer: number; fuel: string } }) => string | null;
   /** Collect what is still owed on a booking's credit (logged as a payment) and close it */

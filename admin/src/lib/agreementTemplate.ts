@@ -794,6 +794,18 @@ export async function saveCompanyBank(bank: Record<string, string>): Promise<voi
 export const usesCompanyBank = (t: Pick<AgreementTemplate, 'elements'> | null | undefined) =>
   !!t?.elements.some((e) => BANK_FIELDS.some((f) => (e.text ?? '').includes(f.key)));
 
+/** The bank details for printing a design that shows them — says so when they're missing, instead of printing empty lines unnoticed */
+export async function companyBankFor(t: Pick<AgreementTemplate, 'elements'> | null | undefined): Promise<Record<string, string>> {
+  if (!usesCompanyBank(t)) return {};
+  const warn = (why: string) => void import('../store/useToast').then(({ toast }) => toast.warning('Bank details are empty on this document', why));
+  try {
+    const b = await loadCompanyBank();
+    const missing = BANK_FIELDS.filter((f) => !b[f.key] && t!.elements.some((e) => (e.text ?? '').includes(f.key)));
+    if (missing.length) warn(`Not entered yet: ${missing.map((f) => f.label.toLowerCase()).join(', ')}. Add them in Settings → Invoice design → Bank details.`);
+    return b;
+  } catch (e) { warn(`They could not be loaded (${(e as Error)?.message || 'no connection'}). Print it again.`); return {}; }
+}
+
 /** The invoice design for this booking: the saved template for its case, else the invoice in use */
 export async function invoiceTemplateFor(b: Booking, vehicle?: Vehicle): Promise<AgreementTemplate | null> {
   const lib = await loadDesignLibrary('invoice').catch(() => [] as SavedDesign[]);
@@ -1037,7 +1049,7 @@ export async function printBookingAgreement(b: Booking, vehicle: Vehicle | undef
     void import('../store/useToast').then(({ toast }) => toast.error('Agreement not opened', 'Allow pop-ups for this site and try again.'));
     return false;
   }
-  const bank = usesCompanyBank(t) ? await loadCompanyBank().catch(() => ({})) : {};
+  const bank = await companyBankFor(t);
   const html = t && t.pages.length
     ? agreementHtml(t, { ...applyTerms(agreementValues(b, vehicle, extra), t.terms), ...bank, ...signatureValues(sig) }, `Rental agreement ${bookingNo(b)}`)
     : rentalAgreementHtml(b, vehicle, extra.staff);
