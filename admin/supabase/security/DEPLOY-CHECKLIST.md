@@ -615,3 +615,24 @@ PDF) and **My bookings → Agreements**. Admin: **Inquiry → Booking e-Agreemen
    Bookings / Handovers / Dashboard links take them to My payouts; My payouts shows Your Earnings, Pending Payout,
    the monthly statements and the pending list — no rents, bills, revenue or rent history.
 5. Undo: run 31 again, then rollback/32.
+
+## Part 31 — Employee notifications on phones and computers (after Part 14 / file 16)
+
+Each employee gets a notification on their phone / computer (Chrome, Edge, Firefox, Android; iPhone from the Home Screen
+icon) and in their bell — only the kinds for their job, never for something they did themselves.
+
+1. Make the push keys once (any computer with Node): `npx web-push generate-vapid-keys` — it prints a Public Key and a
+   Private Key. Keep the private key secret (never in git or the app).
+2. Supabase → set the secrets: `supabase secrets set VAPID_PUBLIC_KEY=<public> VAPID_PRIVATE_KEY=<private> VAPID_SUBJECT=mailto:<company e-mail>`
+   (CRON_SECRET is already set for the SMS reminders.)
+3. SQL Editor → run `45_staff_alerts.sql` (safe to re-run).
+4. Deploy the functions: `supabase functions deploy staff-alerts --no-verify-jwt` and `supabase functions deploy staff-users --no-verify-jwt`.
+5. SQL Editor → run the SCHEDULE part at the bottom of 45 (take the `--` off those lines, put in your project ref and
+   CRON_SECRET). It runs every minute; the timed checks every 5 minutes.
+6. Push the admin app.
+7. Each employee: **Notifications** page → **Turn on for this device** → allow → **Send a test**. Do it on each phone and
+   computer they use. iPhone: Safari → Share → **Add to Home Screen**, open the admin from that icon, then turn it on there.
+   **What I get** lists the kinds; each person can switch any off (or on).
+8. Check: one person changes a booking's dates → the others with that job get "Dates changed · CRC-…" within seconds;
+   the person who changed it gets nothing.
+9. Undo: rollback/45 (the old SMS reminders keep working).

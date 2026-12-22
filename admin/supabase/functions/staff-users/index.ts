@@ -75,6 +75,15 @@ serve(async (req) => {
   try { body = await req.json(); } catch { return json({ ok: false, error: "Invalid JSON" }, 400); }
   const action = String(body.action ?? "");
   const adminOnly = () => json({ ok: false, error: "Admins only" }, 403);
+  // tell the other admins (phone notification + bell, security/45_staff_alerts.sql) — never stops the change
+  // deno-lint-ignore no-explicit-any
+  const noteLogin = async (title: string, u?: any, extra = "") => {
+    try {
+      const who = u ? `${u.app_metadata?.name ?? u.app_metadata?.username ?? ""} (${u.app_metadata?.role === "owner" ? "owner" : u.app_metadata?.job ?? u.app_metadata?.role ?? ""})` : "";
+      await db.from("staff_alerts").insert({ source: "direct", kind: "login_changed", title, url: "/permissions", actor_id: me.id,
+        actor_name: me.app_metadata?.name ?? me.app_metadata?.username, body: [who, extra, `— by ${me.app_metadata?.name ?? me.app_metadata?.username ?? "an admin"}`].filter(Boolean).join("\n") });
+    } catch (_) { /* table not there yet (45 not run) */ }
+  };
 
   const listAll = async () => {
     // deno-lint-ignore no-explicit-any
@@ -122,6 +131,7 @@ serve(async (req) => {
             user_metadata: { contact_email: body.contactEmail ? String(body.contactEmail).slice(0, 120) : undefined },
           });
           if (error) return json({ ok: false, error: error.message }, 400);
+          await noteLogin("New team login", data.user);
           return json({ ok: true, user: toStaff(data.user), tempPassword: password });
         }
         const username = normalUsername(body.username);
@@ -140,6 +150,7 @@ serve(async (req) => {
           user_metadata: { contact_email: body.contactEmail ? String(body.contactEmail).slice(0, 120) : undefined, nic: body.nic ? String(body.nic).slice(0, 20) : undefined },
         });
         if (error) return json({ ok: false, error: error.message }, 400);
+        await noteLogin("New owner login", data.user);
         return json({ ok: true, user: toStaff(data.user), ...(chosen ? {} : { tempPassword: password }) });
       }
 
@@ -163,6 +174,8 @@ serve(async (req) => {
         if (body.disabled !== undefined) patch.ban_duration = body.disabled ? "876000h" : "none";
         const { data, error } = await db.auth.admin.updateUserById(target.id, patch);
         if (error) return json({ ok: false, error: error.message }, 400);
+        await noteLogin(body.disabled === true ? "Login disabled" : body.disabled === false ? "Login enabled" : body.permissions !== undefined ? "Permissions changed" : "Login changed", data.user,
+          body.job !== undefined ? `Job: ${body.job}` : "");
         return json({ ok: true, user: toStaff(data.user) });
       }
 
@@ -175,6 +188,7 @@ serve(async (req) => {
           password, app_metadata: { ...target.app_metadata, must_change_password: true },
         });
         if (error) return json({ ok: false, error: error.message }, 400);
+        await noteLogin("Password reset", data.user);
         return json({ ok: true, user: toStaff(data.user), tempPassword: password });
       }
 
@@ -201,6 +215,7 @@ serve(async (req) => {
         if (!target) return json({ ok: false, error: "Login not found." }, 404);
         const { error } = await db.auth.admin.deleteUser(target.id);
         if (error) return json({ ok: false, error: error.message }, 400);
+        await noteLogin("Login deleted", target);
         return json({ ok: true });
       }
 

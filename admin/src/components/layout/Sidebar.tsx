@@ -12,6 +12,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { canOpen } from '../../lib/access';
 import { isBillPending } from '../../lib/billing';
 import { useAmountsOff, useOwnerAmounts } from '../../lib/ownerMoney';
+import { useStaffAlerts } from '../../lib/push';
 import { jobLabel } from '../../lib/staffRoles';
 
 type Link = { to: string; icon: LucideIcon; label: string };
@@ -95,6 +96,7 @@ export default function Sidebar() {
       !n.read && (isAdmin() || (!n.ownerId && currentUser?.role !== 'owner') || (!!n.ownerId && n.ownerId === currentUser?.ownerId)),
     ).length,
   );
+  const myAlerts    = useStaffAlerts((s) => s.list.filter((a) => !a.read).length);
   const draftCount  = useStore((s) => s.drafts.length);
   const waUnread    = useWhatsAppUnread();
   // returns waiting for the final bill — counted for the people who complete bills (lib/billing.ts)
@@ -165,7 +167,7 @@ export default function Sidebar() {
 
   const renderItem = ({ to, icon: Icon, label }: Link) => {
     const active = isActive(to, location.pathname);
-    const count  = to === '/notifications' ? unread : to === '/incomplete' ? draftCount : to === '/messages' ? waUnread : to === billsPage ? billCount : 0;
+    const count  = to === '/notifications' ? unread + myAlerts : to === '/incomplete' ? draftCount : to === '/messages' ? waUnread : to === billsPage ? billCount : 0;
     const countColor = to === '/incomplete' ? 'bg-amber-500' : to === '/messages' ? 'bg-emerald-600' : to === billsPage ? 'bg-violet-600' : 'bg-brand-500';
     return (
       <NavLink
@@ -230,7 +232,7 @@ export default function Sidebar() {
             const open = !expanded || openGroups.includes(g.title);
             const id = `side-group-${g.title.toLowerCase()}`;
             // A folded section still signals what's inside: unread counts or the current page
-            const hasAlert = g.links.some((l) => (l.to === '/notifications' && unread > 0) || (l.to === '/incomplete' && draftCount > 0));
+            const hasAlert = g.links.some((l) => (l.to === '/notifications' && unread + myAlerts > 0) || (l.to === '/incomplete' && draftCount > 0));
             const hasActive = g.links.some((l) => isActive(l.to, location.pathname));
             return (
               <div key={g.title} className="flex flex-col">
@@ -303,7 +305,7 @@ export default function Sidebar() {
         >
           {mobileLinks.map(({ to, icon: Icon, label }) => {
             const active = isActive(to, location.pathname);
-            const count  = to === '/notifications' ? unread : to === '/incomplete' ? draftCount : to === '/messages' ? waUnread : to === billsPage ? billCount : 0;
+            const count  = to === '/notifications' ? unread + myAlerts : to === '/incomplete' ? draftCount : to === '/messages' ? waUnread : to === billsPage ? billCount : 0;
             return (
               <NavLink key={to} to={to} aria-label={label} data-active={active || undefined}
                        className={clsx(

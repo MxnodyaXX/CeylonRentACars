@@ -37,6 +37,7 @@ import { SHOP_PAID_METHOD, bookingCredit, bookingDue, creditParts } from '../lib
 import { withoutOlder } from '../lib/recordsFrom';
 import { depositHeld, openingPayments, priceBreakdown, rs } from '../lib/bookingRecord';
 import { isBillPending } from '../lib/billing';
+import { kickAlerts } from '../lib/push';
 import { reportError } from '../lib/errorReport';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -133,7 +134,7 @@ export const ok = (r: unknown) => {
 // Supabase returns PromiseLike (not full Promise), so wrap in Promise.resolve for .catch support
 const sync = (fn: () => PromiseLike<unknown>) => {
   if (supabaseEnabled) {
-    Promise.resolve(fn()).then(ok).catch((err) => reportDbError(err, ''));
+    Promise.resolve(fn()).then(ok).then(() => kickAlerts()).catch((err) => reportDbError(err, ''));
   }
 };
 

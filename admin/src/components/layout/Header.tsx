@@ -3,12 +3,13 @@ import { SlidersHorizontal, Bell, LogOut } from 'lucide-react';
 import GlobalSearch from './GlobalSearch';
 import { useStore } from '../../store/useStore';
 import { useAuthStore } from '../../store/useAuthStore';
+import { useStaffAlerts } from '../../lib/push';
 import { useNavigate } from 'react-router-dom';
 
 interface Props { title: string; subtitle?: string; }
 
 export default function Header({ title, subtitle }: Props) {
-  const unread      = useStore((s) => s.notifications.filter((n) => !n.read).length);
+  const unread      = useStore((s) => s.notifications.filter((n) => !n.read).length) + useStaffAlerts((s) => s.list.filter((a) => !a.read).length);
   const navigate    = useNavigate();
   const currentUser = useAuthStore((s) => s.currentUser);
   const logout      = useAuthStore((s) => s.logout);

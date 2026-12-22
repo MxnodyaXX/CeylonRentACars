@@ -52,6 +52,7 @@ import SmsLog from './pages/SmsLog';
 import ChangeLog from './pages/ChangeLog';
 import SmsTemplates from './pages/SmsTemplates';
 import { useOwnerAmounts } from './lib/ownerMoney';
+import { startAlertPolling } from './lib/push';
 import { loadSmsTemplates } from './lib/smsTemplates';
 
 export default function App() {
@@ -96,6 +97,7 @@ export default function App() {
     useOwnerAmounts.getState().load();
     loadSmsTemplates();   // the SMS wording changed on Settings → SMS templates
     const cleanup = setupRealtime(() => { loadAll(); useOwnerAmounts.getState().load(); loadSmsTemplates(); });
+    if (currentUser.role === 'admin' || currentUser.role === 'staff') startAlertPolling();   // my bell (staff_alerts)
     return () => { cleanup?.(); };
   }, [currentUser?.id, currentUser?.mustChangePassword]); // eslint-disable-line react-hooks/exhaustive-deps
 

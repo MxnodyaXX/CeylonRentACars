@@ -1068,7 +1068,7 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
           <Card title="Security deposit" icon={ShieldCheck}>
             {depDue > 0 && (
               <div className="mb-3 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-900">
-                <p><b>{rs(depDue)} deposit due</b> — to collect at the handover{atPickup > depDue ? <> with the bill due {rs(atPickup - depDue)}: <b>{rs(atPickup)} in all</b></> : ''}{laterCharges > 0 ? <> ({rs(laterCharges)} of charges go on the final bill)</> : ''}.</p>
+                <p>{b.status === 'Ongoing' ? <><b>{rs(depDue)} deposit still due</b> — {rs((b.depositAmount ?? 0) + depDue)} agreed, {rs(b.depositAmount ?? 0)} received. The car is out, so collect it now</> : <><b>{rs(depDue)} deposit due</b> — to collect at the handover</>}{atPickup > depDue ? <> with the bill due {rs(atPickup - depDue)}: <b>{rs(atPickup)} in all</b></> : ''}{laterCharges > 0 ? <> ({rs(laterCharges)} of charges go on the final bill)</> : ''}.</p>
                 <p className="text-red-800/80 mt-0.5">When it is paid, record it above as "Deposit received".</p>
               </div>
             )}
@@ -1086,7 +1086,7 @@ function Payments({ b, by, canPay, parts, price, commissionPayout, includedKm, e
                 {b.depositType === 'cash' ? (
                   <>
                     <KV k="Collected" v={rs(b.depositAmount ?? 0)} />
-                    {depDue > 0 && <KV k="Due at handover" v={rs(depDue)} warn />}
+                    {depDue > 0 && <KV k={b.status === 'Ongoing' ? 'Still due' : 'Due at handover'} v={rs(depDue)} warn />}
                     <KV k="Returned" v={rs(b.depositReturned ?? 0)} />
                     {depUsed > 0 && <KV k="Used for the bill" v={rs(depUsed)} />}
                   <KV k="Kept (deducted)" v={rs((b.depositDeduction ?? 0) - depUsed)} />

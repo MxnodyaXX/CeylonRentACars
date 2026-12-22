@@ -4,6 +4,10 @@ import Header from '../components/layout/Header';
 import { Bell, CalendarDays, AlertTriangle, Wrench, Shield, CheckCheck, HandCoins } from 'lucide-react';
 import { Notification } from '../types';
 import clsx from 'clsx';
+import { useNavigate } from 'react-router-dom';
+import MyNotifications from '../components/ui/MyNotifications';
+import { useStaffAlerts, type StaffAlert } from '../lib/push';
+import { kindOf } from '../../supabase/functions/_shared/staffAlerts';
 
 const iconMap: Record<Notification['type'], React.ReactNode> = {
   BookingReminder:  <CalendarDays size={16} className="text-blue-600" />,
@@ -42,23 +46,52 @@ export default function Notifications() {
   const visible = notifications.filter((n) =>
     isAdmin() || (!n.ownerId && currentUser?.role !== 'owner') || (!!n.ownerId && n.ownerId === currentUser?.ownerId),
   );
+  const mine = useStaffAlerts((s) => s.list);
+  const markMine = useStaffAlerts((s) => s.markRead);
+  const navigate = useNavigate();
   const unread = visible.filter((n) => !n.read);
   const read = visible.filter((n) => n.read);
+  const mineUnread = mine.filter((a) => !a.read);
+  const openAlert = (a: StaffAlert) => { if (!a.read) void markMine([a.id]); if (a.url) navigate(a.url); };
 
   return (
     <div>
       <Header title="Notifications" subtitle="Alerts, reminders, and system updates" />
 
+      <MyNotifications />
+
       <div className="flex items-center justify-between mb-5">
         <div className="flex items-center gap-2">
-          <span className="text-sm text-navy-700 font-medium">{unread.length} unread</span>
+          <span className="text-sm text-navy-700 font-medium">{unread.length + mineUnread.length} unread</span>
         </div>
-        {unread.length > 0 && (
-          <button onClick={markAllRead} className="btn-secondary flex items-center gap-2 text-xs">
+        {unread.length + mineUnread.length > 0 && (
+          <button onClick={() => { markAllRead(); if (mineUnread.length) void markMine(); }} className="btn-secondary flex items-center gap-2 text-xs">
             <CheckCheck size={14} /> Mark all read
           </button>
         )}
       </div>
+
+      {mine.length > 0 && (
+        <div className="mb-6">
+          <p className="text-xs font-semibold text-navy-500 uppercase tracking-wider mb-3">For me</p>
+          <div className="space-y-2">
+            {mine.map((a) => (
+              <button key={a.id} type="button" onClick={() => openAlert(a)}
+                className={clsx('w-full text-left flex items-start gap-3 p-3.5 rounded-xl transition-all', a.read ? 'bg-white shadow-sm opacity-70' : 'bg-white shadow-card border-l-4 border-brand-400')}>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className={`text-sm font-semibold ${a.read ? 'text-navy-600' : 'text-navy-800'}`}>{a.title}</p>
+                    <span className="text-xs text-navy-400 flex-shrink-0">{timeAgo(a.at)}</span>
+                  </div>
+                  <p className="text-sm text-navy-500 mt-0.5 leading-relaxed whitespace-pre-line">{a.body}</p>
+                  <p className="text-[11px] text-navy-400 mt-1">{kindOf(a.kind)?.label ?? ''}</p>
+                </div>
+                {!a.read && <div className="w-2 h-2 bg-brand-500 rounded-full flex-shrink-0 mt-1.5" />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {unread.length > 0 && (
         <div className="mb-6">
@@ -82,7 +115,7 @@ export default function Notifications() {
         </div>
       )}
 
-      {visible.length === 0 && (
+      {visible.length === 0 && mine.length === 0 && (
         <div className="card text-center py-16">
           <Bell size={40} className="text-navy-200 mx-auto mb-3" />
           <p className="text-navy-400 text-sm">No notifications yet.</p>
