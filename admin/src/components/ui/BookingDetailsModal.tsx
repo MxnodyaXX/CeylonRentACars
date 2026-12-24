@@ -10,8 +10,7 @@ import {
   AlertTriangle, ArrowLeft, ArrowLeftRight, ArrowRight, CalendarClock, CalendarPlus, Camera, CheckCircle, ClipboardList, Copy, CreditCard, ExternalLink, FileSignature,
   Clock, FileText, History, Loader2, Receipt, MessageCircle, MessageSquare, Pencil, Phone, PlayCircle, Plus, Printer, ShieldAlert, ShieldCheck, Star, Trash2, Upload, Wallet, XCircle,
   UserRound,
-  Send as SendIcon,
-} from 'lucide-react';
+  Send as SendIcon, Gauge } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import Modal from './Modal';
 import VehicleImage from './VehicleImage';
@@ -22,6 +21,7 @@ import ExtendRentalModal from './ExtendRentalModal';
 import SwapVehicleModal from './SwapVehicleModal';
 import ExchangeVehicleModal from './ExchangeVehicleModal';
 import StartCarChangeModal, { StartCarPlan } from './StartCarChangeModal';
+import CorrectExchangeKmModal from './CorrectExchangeKmModal';
 import PlanCarsModal from './PlanCarsModal';
 import BookingBreakdownsTab from '../breakdowns/BookingBreakdownsTab';
 import { legsOf, mainCommission, pendingStartCar } from '../../lib/exchange';
@@ -332,8 +332,9 @@ export default function BookingDetailsModal({ bookingId, onClose, onEdit, onCanc
       {vehicle && may.plan && (b.status === 'Confirmed' || b.status === 'Ongoing') && (
         <button type="button" onClick={() => setDialog('plancars')} title="Change this booking's cars by date, together with other bookings" className={`${smallBtn} bg-sky-50 text-sky-800 hover:bg-sky-100 border border-sky-200`}><CalendarClock size={13} /> Plan cars</button>
       )}
-      {vehicle && may.change && b.status === 'Ongoing' && pendingStartCar(b) && (
-        <button type="button" onClick={() => setDialog('startcar')} className={`${smallBtn} bg-sky-50 text-sky-800 hover:bg-sky-100 border border-sky-200`}><ArrowLeftRight size={13} /> Change car</button>
+      {vehicle && may.change && (b.status === 'Ongoing' || b.status === 'Completed') && pendingStartCar(b) && (
+        <button type="button" onClick={() => setDialog('startcar')} title={b.status === 'Completed' ? 'The car change was never recorded — enter its date and both cars\' km' : undefined}
+                className={`${smallBtn} bg-sky-50 text-sky-800 hover:bg-sky-100 border border-sky-200`}><ArrowLeftRight size={13} /> {b.status === 'Completed' ? 'Record the car change' : 'Change car'}</button>
       )}
       {vehicle && may.change && b.status === 'Ongoing' && !pendingStartCar(b) && (
         <button type="button" onClick={() => setDialog('exchange')} className={`${smallBtn} bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200`}><ArrowLeftRight size={13} /> Exchange vehicle</button>
@@ -1386,6 +1387,8 @@ function VehicleTab({ b, vehicle, legacy, onPickup, onReturn, canPickup, canRetu
 /** Every car this booking used, with each exchange's details and owner split */
 function ExchangeHistory({ b }: { b: Booking }) {
   const { vehicles, owners } = useStore();
+  const may = useMay();
+  const [fixing, setFixing] = useState<string | null>(null);
   const car = (id: string) => { const v = vehicles.find((x) => x.id === id); return v ? `${v.brand} ${v.model} (${v.vehicleNumber})` : '—'; };
   const ownerOf = (id: string) => owners.find((o) => o.id === vehicles.find((v) => v.id === id)?.ownerId)?.name ?? '—';
   const legs = legsOf(b);
@@ -1397,16 +1400,24 @@ function ExchangeHistory({ b }: { b: Booking }) {
             <p className="font-semibold text-navy-800">{e.planned ? 'Planned for ' : ''}{fmtDateTime(e.at)} · {car(e.fromVehicleId)} → {car(e.toVehicleId)}</p>
             <p className="text-navy-600">{e.reason}{e.details ? ` — ${e.details}` : ''}</p>
             {e.planned ? <p className="text-xs text-sky-700">Starts with {car(e.fromVehicleId)}; the readings are taken when the customer changes to the booked car.</p> : <p className="text-xs text-navy-500">
-              Returned {e.returned.odometer.toLocaleString()} km{e.kmDriven !== undefined ? ` (${e.kmDriven.toLocaleString()} km driven)` : ''} · fuel {e.returned.fuel}
-              {' · '}replacement out at {e.delivered.odometer.toLocaleString()} km · fuel {e.delivered.fuel}
+              Returned {e.returned.odometer ? `${e.returned.odometer.toLocaleString()} km` : <b className="text-red-600">km not recorded</b>}{e.returned.odometer && e.kmDriven !== undefined ? ` (${e.kmDriven.toLocaleString()} km driven)` : ''} · fuel {e.returned.fuel || '—'}
+              {' · '}replacement out at {e.delivered.odometer ? `${e.delivered.odometer.toLocaleString()} km` : <b className="text-red-600">km not recorded</b>} · fuel {e.delivered.fuel || '—'}
             </p>}
             {(e.returned.damage || e.damage) && (
               <p className="text-xs text-red-700">Damage: {e.returned.damage || e.damage?.description}{e.damage ? ` — paid by ${e.damage.payer === 'Undecided' ? 'not decided yet' : e.damage.payer.toLowerCase()}${e.damage.amount ? ` (${rs(e.damage.amount)})` : ''}` : ''}</p>
             )}
             {e.compensation && <p className="text-xs text-navy-500">Compensation to {ownerOf(e.fromVehicleId)}: {rs(e.compensation.amount)} (paid by {e.compensation.paidBy.toLowerCase()})</p>}
-            <p className="text-[11px] text-navy-400">by {e.by}</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] text-navy-400">by {e.by}</p>
+              {!e.planned && may.change && b.status !== 'Cancelled' && (
+                <button type="button" onClick={() => setFixing(e.id)} className="text-[11px] font-semibold text-amber-800 hover:underline inline-flex items-center gap-1">
+                  <Gauge size={12} /> {!e.returned.odometer || !e.delivered.odometer ? 'Enter the km' : 'Correct the km'}
+                </button>
+              )}
+            </div>
           </div>
         ))}
+        {fixing && <CorrectExchangeKmModal booking={b} exchangeId={fixing} onClose={() => setFixing(null)} />}
         <div className="rounded-lg bg-navy-50/60 divide-y divide-navy-100 text-sm">
           {legs.map((l, i) => (
             <div key={i} className="flex justify-between gap-3 px-3 py-2">

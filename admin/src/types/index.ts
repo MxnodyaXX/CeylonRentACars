@@ -993,6 +993,9 @@ export interface AppState {
   planCars: (plans: { bookingId: string; parts: { vehicleId: string; until?: string }[] }[], x: { by: string; reason: string }) => Promise<string | null>;
   /** the planned change to the booked car has happened */
   completeStartCar: (bookingId: string, x: { at: string; by: string; location?: string; returned: { odometer: number; fuel: string; damage?: string }; delivered: { odometer: number; fuel: string } }) => string | null;
+  /** Correct the km / fuel of a car change already done (typed in late, or wrong). startKm: the first car's reading at
+   *  pickup — only for the first change (a later car starts at the reading of the change before it). */
+  correctExchangeKm: (bookingId: string, exchangeId: string, x: { by: string; reason: string; startKm?: number; returned: { odometer: number; fuel: string }; delivered: { odometer: number; fuel: string } }) => string | null;
   /** Collect what is still owed on a booking's credit (logged as a payment) and close it */
   settleCredit: (bookingId: string, by?: string, method?: string) => void;
   /** The balance was recorded as credit by mistake — remove the credit (logged in the history) */

@@ -2124,7 +2124,9 @@ export const useStore = create<AppState>()(
         const i = exs.findIndex((e) => e.planned);
         const ex = exs[i];
         if (!ex) return 'This booking has no planned car change.';
-        if (b.status !== 'Ongoing') return 'Start the rental first (hand over the start car).';
+        if (b.status !== 'Ongoing' && b.status !== 'Completed') return 'Start the rental first (hand over the start car).';
+        // a rental already back: the change is recorded late — the cars' status stays as it is now
+        const late = b.status === 'Completed';
         const nextPlanned = exs[i + 1]?.planned ? exs[i + 1] : undefined;
         const nextId = nextPlanned ? nextPlanned.fromVehicleId : b.vehicleId;
         if (!nextId) return 'Choose the car for the next days first.';
@@ -2134,7 +2136,8 @@ export const useStore = create<AppState>()(
         if (isOutOfUse(next.status)) return `${next.brand} ${next.model} is ${outOfUseText(next.status)} — set it back to Available first.`;
         const atMs = new Date(x.at).getTime();
         const prevMs = i === 0 ? bookingStartMs(b) : new Date(exs[i - 1].at).getTime();
-        if (!(atMs > prevMs && atMs < bookingEndMs(b))) return 'The change must be after the car was given and before the end of the booking.';
+        const endMs = Math.max(bookingEndMs(b), b.checklists?.return?.at ? new Date(b.checklists.return.at).getTime() : 0);
+        if (!(atMs > prevMs && atMs < endMs)) return 'The change must be after the car was given and before the end of the booking.';
         if (nextPlanned && !(atMs < new Date(nextPlanned.at).getTime())) return 'The change must be before the next planned change.';
         const name = (v: Vehicle) => `${v.brand} ${v.model} (${v.vehicleNumber})`;
 
@@ -2163,8 +2166,8 @@ export const useStore = create<AppState>()(
           activity: [...(b.activity ?? []), { at: now(), by: x.by, type: 'Swapped' as const, text }],
         }, {
           vehicles: {
-            [temp.id]: { status: keepMaintenance(temp.id, 'Available'), ...(x.returned.odometer > (temp.mileage ?? 0) ? { mileage: x.returned.odometer } : {}) },
-            [next.id]: { status: 'Ongoing', ...(x.delivered.odometer > (next.mileage ?? 0) ? { mileage: x.delivered.odometer } : {}) },
+            [temp.id]: { ...(late ? {} : { status: keepMaintenance(temp.id, 'Available') }), ...(x.returned.odometer > (temp.mileage ?? 0) ? { mileage: x.returned.odometer } : {}) },
+            [next.id]: { ...(late ? {} : { status: 'Ongoing' as const }), ...(x.delivered.odometer > (next.mileage ?? 0) ? { mileage: x.delivered.odometer } : {}) },
           },
           handovers: [
             { id: uid(), bookingId: b.id, vehicleId: temp.id, type: 'return', location: place, dateTime: x.at, mileage: x.returned.odometer, fuelLevel: x.returned.fuel,
@@ -2174,7 +2177,93 @@ export const useStore = create<AppState>()(
           ],
         });
         if (err) return err;
-        toast.success('Car changed', `${b.customerName} now has ${next.brand} ${next.model}.`);
+        toast.success('Car changed', late ? `Recorded: ${b.customerName} changed to ${next.brand} ${next.model}.` : `${b.customerName} now has ${next.brand} ${next.model}.`);
+        return null;
+      },
+
+      correctExchangeKm: (bookingId, exchangeId, x) => {
+        const s = get();
+        const b = s.bookings.find((v) => v.id === bookingId);
+        if (!b) return 'Booking not found.';
+        const exs = b.exchanges ?? [];
+        const i = exs.findIndex((e) => e.id === exchangeId);
+        const ex = exs[i];
+        if (!ex) return 'That car change is not on this booking.';
+        if (ex.planned) return 'This change is not done yet — record it with Change car.';
+        if (!x.reason.trim()) return 'Say why the km are corrected.';
+        const ok = (n?: number) => n === undefined || (Number.isFinite(n) && n >= 0);
+        if (!ok(x.returned.odometer) || !ok(x.delivered.odometer) || !ok(x.startKm)) return 'Enter the km as whole numbers.';
+        if (!x.returned.fuel || !x.delivered.fuel) return 'Choose both fuel levels.';
+        const carNo = (vid: string) => s.vehicles.find((v) => v.id === vid)?.vehicleNumber ?? 'the car';
+        const from = carNo(ex.fromVehicleId), to = carNo(ex.toVehicleId);
+        const startKm = i === 0 && x.startKm !== undefined ? x.startKm : ex.pickup?.odometer;
+        if (startKm !== undefined && x.returned.odometer < startKm) return `${from} was given at ${startKm.toLocaleString()} km — it can't come back at less.`;
+
+        const ret = Math.round(x.returned.odometer), del = Math.round(x.delivered.odometer);
+        const fixedPickup: HandoverChecklist | undefined = i === 0 && x.startKm !== undefined
+          ? { ...(ex.pickup ?? { at: b.pickupAt ?? b.startDate, by: x.by, fuel: '', items: {} }), odometer: Math.round(x.startKm) }
+          : ex.pickup;
+        if (fixedPickup) delete fixedPickup.meter;
+        const kmOf = (start: number | undefined, end: number) => (start !== undefined ? { kmDriven: Math.max(0, end - start) } : {});
+        const done: VehicleExchange = {
+          ...ex, ...(fixedPickup ? { pickup: fixedPickup } : {}),
+          returned: { ...ex.returned, odometer: ret, fuel: x.returned.fuel }, delivered: { odometer: del, fuel: x.delivered.fuel },
+          ...kmOf(fixedPickup?.odometer, ret),
+        };
+        // the next car starts at the delivered reading: kept on the next (done) change, or on the booking's pickup
+        const nextEx = exs[i + 1] && !exs[i + 1].planned ? exs[i + 1] : undefined;
+        const deliveredChanged = del !== ex.delivered.odometer || x.delivered.fuel !== ex.delivered.fuel;
+        const nextExs = exs.map((e, k) => {
+          if (k === i) return done;
+          if (nextEx && e === nextEx && deliveredChanged) {
+            const p: HandoverChecklist = { ...(e.pickup ?? { at: ex.at, by: x.by, items: {} }), odometer: del, fuel: x.delivered.fuel };
+            delete p.meter;
+            return { ...e, pickup: p, ...kmOf(del, e.returned.odometer) };
+          }
+          return e;
+        });
+        let checklists = b.checklists;
+        if (!nextEx && deliveredChanged) {
+          const p: HandoverChecklist = { ...(b.checklists?.pickup ?? { at: ex.at, by: x.by, items: {} }), odometer: del, fuel: x.delivered.fuel };
+          delete p.meter;
+          checklists = { ...(b.checklists ?? {}), pickup: p };
+        }
+
+        const km = (n?: number) => (!n ? 'not recorded' : `${n.toLocaleString()} km`);
+        const parts = [
+          ...(i === 0 && x.startKm !== undefined && x.startKm !== ex.pickup?.odometer ? [`${from} at pickup ${km(ex.pickup?.odometer)} → ${km(Math.round(x.startKm))}`] : []),
+          ...(ret !== ex.returned.odometer || x.returned.fuel !== ex.returned.fuel ? [`${from} back ${km(ex.returned.odometer)}, fuel ${ex.returned.fuel || '—'} → ${km(ret)}, fuel ${x.returned.fuel}`] : []),
+          ...(deliveredChanged ? [`${to} given ${km(ex.delivered.odometer)}, fuel ${ex.delivered.fuel || '—'} → ${km(del)}, fuel ${x.delivered.fuel}`] : []),
+        ];
+        if (!parts.length) return 'Nothing was changed.';
+        const when = new Date(ex.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+        const text = `Km corrected for the car change of ${when} (${from} → ${to}): ${parts.join('; ')} — ${x.reason.trim()}`;
+
+        // the handover records of that change (Handovers page), and each car's mileage when the reading is higher
+        const atMs = new Date(ex.at).getTime();
+        const near = (h: VehicleHandover) => Math.abs(new Date(h.dateTime).getTime() - atMs) < 60_000;
+        const hUpd: Record<string, { mileage: number; fuelLevel: string }> = {};
+        const back = s.handovers.find((h) => h.bookingId === b.id && h.vehicleId === ex.fromVehicleId && h.type === 'return' && near(h));
+        if (back) hUpd[back.id] = { mileage: ret, fuelLevel: x.returned.fuel };
+        const out = s.handovers.find((h) => h.bookingId === b.id && h.vehicleId === ex.toVehicleId && h.type === 'delivery' && near(h));
+        if (out && deliveredChanged) hUpd[out.id] = { mileage: del, fuelLevel: x.delivered.fuel };
+        if (i === 0 && x.startKm !== undefined) {
+          const first = s.handovers.filter((h) => h.bookingId === b.id && h.vehicleId === ex.fromVehicleId && h.type === 'delivery' && new Date(h.dateTime).getTime() < atMs)
+            .sort((a, c) => a.dateTime.localeCompare(c.dateTime))[0];
+          if (first) hUpd[first.id] = { mileage: Math.round(x.startKm), fuelLevel: first.fuelLevel };
+        }
+        const vUpd: Record<string, Partial<Vehicle>> = {};
+        const bump = (vid: string, n: number) => { const v = s.vehicles.find((y) => y.id === vid); if (v && n > (v.mileage ?? 0)) vUpd[vid] = { mileage: n }; };
+        bump(ex.fromVehicleId, ret); bump(ex.toVehicleId, del);
+
+        set((st) => ({
+          handovers: st.handovers.map((h) => (hUpd[h.id] ? { ...h, ...hUpd[h.id] } : h)),
+          vehicles: st.vehicles.map((v) => (vUpd[v.id] ? { ...v, ...vUpd[v.id] } : v)),
+        }));
+        get().logBookingActivity(b.id, { by: x.by, type: 'Swapped', text }, { exchanges: nextExs, ...(checklists !== b.checklists ? { checklists } : {}) });
+        Object.entries(hUpd).forEach(([id, u]) => sync(() => db.updateHandover(id, u)));
+        Object.entries(vUpd).forEach(([id, u]) => sync(() => db.updateVehicle(id, u)));
+        toast.success('Km corrected', parts.join('; '));
         return null;
       },
 

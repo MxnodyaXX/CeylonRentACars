@@ -781,6 +781,12 @@ export const db = {
 
   // ── Handovers ─────────────────────────────────────────────────────────────
   insertHandover: (h: VehicleHandover) => supabase.from('handovers').insert(hToDb(h)),
+  updateHandover: (id: string, u: { mileage?: number; fuelLevel?: string }) => {
+    const row: Record<string, unknown> = {}
+    if (u.mileage !== undefined) row.mileage = u.mileage
+    if (u.fuelLevel !== undefined) row.fuel_level = u.fuelLevel
+    return supabase.from('handovers').update(row).eq('id', id)
+  },
 
   // ── Customers ─────────────────────────────────────────────────────────────
   insertCustomer: (c: Customer) => supabase.from('customers').insert(custToDb(c)),
