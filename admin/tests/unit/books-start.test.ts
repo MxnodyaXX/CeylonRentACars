@@ -15,6 +15,15 @@ const books = (booksFrom?: string): Books => ({
 })
 
 describe('books start date', () => {
+  it('a booking taken before it still shows the money paid on or after it (not the advance from before)', () => {
+    const b = books('2026-12-03')
+    const y = { ...bk('ygd4', '2026-11-17T08:28:00Z', 45000), payments: [
+      { id: 'a', at: '2026-11-20T10:00:00Z', kind: 'Advance', amount: 10000, method: 'Bank transfer', by: 'x' },
+      { id: 'p', at: '2026-12-13T10:00:00Z', kind: 'Payment', amount: 35000, method: 'Cash', by: 'x' }] }
+    const d = fromBooksStart({ ...b, bookings: [...b.bookings, y] as never })
+    expect(d.bookings.map((x) => x.id)).toEqual(['watch', 'ygd4'])
+    expect(balances(d, buildLedger(d)).byAccount.get('bank')).toBe(180000 + 35000)
+  })
   it('without one, everything counts', () => {
     const d = fromBooksStart(books())
     expect(balances(d, buildLedger(d)).byAccount.get('bank')).toBe(500000 + 180000 - 9000 - 2000000)

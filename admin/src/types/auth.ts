@@ -35,7 +35,9 @@ export type StaffPart =
   // changing the SMS wording is checked by the database too (36)
   | 'canSmsTemplatesView' | 'canSmsTemplatesEdit'
   // the first call and the consultation are checked by the database too (42)
-  | 'canPartnerFirstCall' | 'canPartnerConsult';
+  | 'canPartnerFirstCall' | 'canPartnerConsult'
+  // Customers: the page itself, and downloading every customer's phone number (checked in the app)
+  | 'canCustomersView' | 'canCustomersExport';
 export type StaffPerms = Partial<Record<StaffAbility | StaffPart, boolean>>;
 
 export interface AppUser {

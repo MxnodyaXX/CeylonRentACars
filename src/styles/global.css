@@ -628,6 +628,8 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   transition: filter .7s var(--ease), transform 1.2s var(--ease);
 }
 .cat-panel[data-active] img { filter: none; transform: scale(1); }
+/* a car cut-out (no background): the whole car, on the dark panel */
+.cat-panel img.cat-panel__cutout { object-fit: contain; object-position: center 60%; padding: 0 6%; }
 .cat-panel__shade {
   position: absolute; inset: 0; z-index: -1;
   background: linear-gradient(180deg, rgba(7,7,8,.15) 0%, rgba(7,7,8,.1) 40%, rgba(7,7,8,.92) 100%);

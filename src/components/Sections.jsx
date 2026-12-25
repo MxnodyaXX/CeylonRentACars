@@ -2,11 +2,26 @@ import { useState } from 'react';
 import { Icon } from './Icon';
 import SectionHead from './SectionHead';
 import { CATEGORIES, CONTACT, FAQS, FEATURES, LOCATIONS, STATS, STEPS } from '../data/site';
-import { useServiceReviews } from '../lib/fleet';
+import { useCatalog, useServiceReviews } from '../lib/fleet';
 import { Price } from '../context/AppContext';
+
+/*
+ * Each category card shows one of our own cars in that category (set in the admin: Vehicles → Edit → Website → Category):
+ * the most-hired one that is in use and has a real photo (the hero photo chosen in the admin, else its first photo).
+ * A cut-out is used only when the car has no photo. The stock photo stays when no car fits (or the site is offline).
+ */
+function categoryPhoto(c, fleet) {
+  if (!c.type) return { src: c.img };
+  const cars = fleet.filter(v => v.cat === c.type && !v.offReason);   // the catalog comes most-hired first
+  const real = cars.find(v => v.heroImg || v.photos.length);
+  if (real) return { src: real.heroImg || real.photos[0], alt: real.name };
+  const cut = cars.find(v => v.cutoutImg);
+  return cut ? { src: cut.cutoutImg, alt: cut.name, cutout: true } : { src: c.img };
+}
 
 export function Categories() {
   const [active, setActive] = useState(() => Math.max(0, CATEGORIES.findIndex(c => c.featured)));
+  const { vehicles: fleet } = useCatalog();
   return (
     <section className="section" id="categories">
       <div className="container">
@@ -15,7 +30,7 @@ export function Categories() {
         </SectionHead>
 
         <div className="cat-deck">
-          {CATEGORIES.map((c, i) => (
+          {CATEGORIES.map((c, i) => { const photo = categoryPhoto(c, fleet); return (
             <a
               key={c.name}
               href={`/vehicles${c.type ? `?type=${c.type}` : ''}`}
@@ -25,7 +40,7 @@ export function Categories() {
               onFocus={() => setActive(i)}
               data-reveal
             >
-              <img src={c.img} alt="" loading="lazy" />
+              <img src={photo.src} alt={photo.alt ?? ''} loading="lazy" className={photo.cutout ? 'cat-panel__cutout' : undefined} />
               <span className="cat-panel__shade" aria-hidden="true" />
               <span className="cat-panel__num">{String(i + 1).padStart(2, '0')}</span>
               <span className="cat-panel__label" aria-hidden="true">{c.name}</span>
@@ -36,7 +51,7 @@ export function Categories() {
                 <span className="cat-panel__go">View cars <Icon name="arrow" size="sm" /></span>
               </div>
             </a>
-          ))}
+          ); })}
         </div>
 
         <div className="stat-strip" data-reveal>

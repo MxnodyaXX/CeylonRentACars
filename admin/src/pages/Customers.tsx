@@ -8,9 +8,10 @@ import Modal from '../components/ui/Modal';
 import StatusBadge from '../components/ui/StatusBadge';
 import { shownStatus } from '../lib/bookingRecord';
 import LocationInput from '../components/ui/LocationInput';
+import ExportContactsModal from '../components/ui/ExportContactsModal';
 import {
   Plus, Search, User, Phone, Mail, MapPin, CreditCard,
-  ChevronDown, Edit2, Trash2, CalendarDays, Car, AlertTriangle, Info,
+  ChevronDown, Edit2, Trash2, CalendarDays, Car, AlertTriangle, Info, Download,
 } from 'lucide-react';
 import { Customer, Booking } from '../types';
 import { customerCredit, bookingBill, bookingPaid, bookingDue, bookingCredit } from '../lib/credit';
@@ -45,6 +46,11 @@ export default function Customers() {
   const { customers, bookings, vehicles, owners, addCustomer, updateCustomer, deleteCustomer } = useStore();
   // deleting a customer is an admin correction — team members edit, never delete (history is kept)
   const mayDelete = useAuthStore((s) => s.currentUser?.role !== 'staff');
+  // Permissions → Customers: the page itself, and downloading the phone numbers (switched one by one)
+  const can = useAuthStore((s) => s.can);
+  const mayView = can('canCustomersView');
+  const mayExport = can('canCustomersExport');
+  const [exporting, setExporting] = useState(false);
 
   const [qParams] = useSearchParams();
   const [search,     setSearch]     = useState(qParams.get('q') ?? '');
@@ -136,6 +142,13 @@ export default function Customers() {
   return (
     <div>
       <Header title="Customers" subtitle="Manage customer profiles and rental history" />
+      {exporting && <ExportContactsModal onClose={() => setExporting(false)} />}
+      {!mayView ? (
+        <div className="card text-center py-12 space-y-3">
+          <p className="text-sm text-navy-500">You can download the customers' phone numbers here. Seeing and editing customers is switched off for your login.</p>
+          {mayExport && <button type="button" onClick={() => setExporting(true)} className="btn-primary inline-flex items-center gap-2"><Download size={15} /> Export phone numbers</button>}
+        </div>
+      ) : (<>
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-4 mb-6">
@@ -164,6 +177,11 @@ export default function Customers() {
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
+        {mayExport && (
+          <button type="button" onClick={() => setExporting(true)} title="Download every customer's phone number for Text.lk bulk SMS" className="btn-secondary flex items-center gap-2 flex-shrink-0">
+            <Download size={15} /> Export phone numbers
+          </button>
+        )}
         <button onClick={openAdd} className="btn-primary flex items-center gap-2 flex-shrink-0">
           <Plus size={15} /> Add Customer
         </button>
@@ -615,6 +633,7 @@ export default function Customers() {
           );
         })()}
       </Modal>
+      </>)}
     </div>
   );
 }

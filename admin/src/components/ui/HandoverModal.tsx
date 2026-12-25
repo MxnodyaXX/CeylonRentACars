@@ -25,6 +25,7 @@ import { askConfirm } from '../../lib/dialog';
 import { carNow, pendingStartCar } from '../../lib/exchange';
 import { TRIP_LABEL, driverJobs, driverPayOf, isDriverCharge } from '../../lib/driverFees';
 import { Link } from 'react-router-dom';
+import { isPerKm } from '../../lib/perKm';
 
 type CoOpt = 'booked' | 'percent' | 'amount' | 'perday' | 'none';
 
@@ -266,6 +267,8 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
   const [kmRate, setKmRate] = useState(String(vehicle?.extraKmRate ?? 50));
   const [saveRate, setSaveRate] = useState(false);
   const [chargeKm, setChargeKm] = useState(true);
+  // an electric car charged per km: no free km, every km driven is the bill (lib/perKm)
+  const byKm = isPerKm(vehicle);
   const [extras, setExtras] = useState<{ kind: ChargeKind; amount: string; note: string }[]>([]);
   const held = depositHeld(b);
   const [depKeep, setDepKeep] = useState('');
@@ -559,7 +562,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
       if (canPay && saveRate && vehicle && rate !== (vehicle.extraKmRate ?? 50)) updateVehicle(vehicle.id, { extraKmRate: rate });
       if (lateCharge > 0) addCharge(b.id, { kind: 'Late return', amount: lateCharge, date: today(), note: `${usedDays - b.totalDays} extra day${usedDays - b.totalDays === 1 ? '' : 's'} × Rs ${dayRate.toLocaleString('en-LK')} (booked until ${b.endDate})`, by });
       if (kmCharge > 0 && kmMode === 'amount') addCharge(b.id, { kind: 'Other', amount: kmCharge, date: today(), note: `Extra km: ${extraKm.toLocaleString()} km — agreed amount for the km (works out to Rs ${(Math.round((kmCharge / Math.max(1, extraKm)) * 100) / 100).toLocaleString('en-LK')}/km)${carsUsed.length > 1 ? ` (${driven!.toLocaleString()} km driven in ${carsUsed.join(' + ')})` : ''}`, by });
-      else if (kmCharge > 0) addCharge(b.id, { kind: 'Other', amount: kmCharge, date: today(), note: `Extra km: ${billKm.toLocaleString()} km × Rs ${rate.toLocaleString()}${freeKm > 0 ? ` (${extraKm.toLocaleString()} km over the included ${includedKm.toLocaleString()} − ${freeKm.toLocaleString()} km given free)` : ''}${noFreeKm ? ' (no free km on this trip)' : ''}${carsUsed.length > 1 ? ` (${driven!.toLocaleString()} km driven in ${carsUsed.join(' + ')})` : ''}`, by });
+      else if (kmCharge > 0) addCharge(b.id, { kind: 'Other', amount: kmCharge, date: today(), note: `Extra km: ${billKm.toLocaleString()} km × Rs ${rate.toLocaleString()}${byKm ? ' (charged per km driven — no daily rent)' : ''}${freeKm > 0 ? ` (${extraKm.toLocaleString()} km over the included ${includedKm.toLocaleString()} − ${freeKm.toLocaleString()} km given free)` : ''}${noFreeKm ? ' (no free km on this trip)' : ''}${carsUsed.length > 1 ? ` (${driven!.toLocaleString()} km driven in ${carsUsed.join(' + ')})` : ''}`, by });
       if (kmCharge === 0 && freeKm > 0 && extraKm > 0 && canPay) useStore.getState().logBookingActivity(b.id, { by, type: 'Note', text: `Extra km not charged: ${Math.min(extraKm, freeKm).toLocaleString()} km given free` });
       addDriverFee();
       extras.forEach((x) => {
@@ -1147,7 +1150,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                 </div>
                 {kmMode === 'amount' ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
-                    <div className="text-sm text-navy-500">Extra km<p className="text-sm font-semibold text-navy-800 mt-1">{extraKm.toLocaleString()} km</p>{driven !== undefined && <p className="text-[11px] text-navy-400 leading-tight mt-0.5">{driven.toLocaleString()} driven − {includedKm.toLocaleString()} free{noFreeKm ? ' (none on this trip)' : ` (${kmDays} day${kmDays === 1 ? '' : 's'} × ${(vehicle?.includedKmPerDay ?? 100).toLocaleString()})`}</p>}</div>
+                    <div className="text-sm text-navy-500">{byKm ? 'Km driven' : 'Extra km'}<p className="text-sm font-semibold text-navy-800 mt-1">{extraKm.toLocaleString()} km</p>{driven !== undefined && <p className="text-[11px] text-navy-400 leading-tight mt-0.5">{byKm ? 'charged per km — every km driven' : <>{driven.toLocaleString()} driven − {includedKm.toLocaleString()} free{noFreeKm ? ' (none on this trip)' : ` (${kmDays} day${kmDays === 1 ? '' : 's'} × ${(vehicle?.includedKmPerDay ?? 100).toLocaleString()})`}</>}</p>}</div>
                     <label className="text-sm text-navy-500">Amount for the km (Rs)
                       <input className="input !py-1.5 mt-1" type="number" min="0" step={500} placeholder={String(Math.round(extraKm * rate))} value={kmAmountIn} onChange={(e) => setKmAmountIn(e.target.value)} autoFocus />
                     </label>
@@ -1157,7 +1160,7 @@ export default function HandoverModal({ booking: b, kind, onClose, onDone }: { b
                   </div>
                 ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
-                  <div className="text-sm text-navy-500">Extra km<p className="text-sm font-semibold text-navy-800 mt-1">{extraKm.toLocaleString()} km</p>{driven !== undefined && <p className="text-[11px] text-navy-400 leading-tight mt-0.5">{driven.toLocaleString()} driven − {includedKm.toLocaleString()} free{noFreeKm ? ' (none on this trip)' : ` (${kmDays} day${kmDays === 1 ? '' : 's'} × ${(vehicle?.includedKmPerDay ?? 100).toLocaleString()})`}</p>}</div>
+                  <div className="text-sm text-navy-500">{byKm ? 'Km driven' : 'Extra km'}<p className="text-sm font-semibold text-navy-800 mt-1">{extraKm.toLocaleString()} km</p>{driven !== undefined && <p className="text-[11px] text-navy-400 leading-tight mt-0.5">{byKm ? 'charged per km — every km driven' : <>{driven.toLocaleString()} driven − {includedKm.toLocaleString()} free{noFreeKm ? ' (none on this trip)' : ` (${kmDays} day${kmDays === 1 ? '' : 's'} × ${(vehicle?.includedKmPerDay ?? 100).toLocaleString()})`}</>}</p>}</div>
                   <label className="text-sm text-navy-500">Free km
                     <input className="input !py-1.5 mt-1" type="number" min="0" step={50} placeholder="0" value={freeKmIn} onChange={(e) => setFreeKmIn(e.target.value)} />
                   </label>

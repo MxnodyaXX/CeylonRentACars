@@ -3,6 +3,7 @@ import { AlertCircle, ArrowLeftRight, ArrowRight, Wrench } from 'lucide-react';
 import Modal from './Modal';
 import Select from './Select';
 import { useStore } from '../../store/useStore';
+import { rateText } from '../../lib/perKm';
 import { useAuthStore } from '../../store/useAuthStore';
 import { FUEL_LEVELS } from '../../lib/bookingRecord';
 import { currentLegStart, legsOf, previewExchange, suggestedDays } from '../../lib/exchange';
@@ -171,7 +172,7 @@ export default function ExchangeVehicleModal({ booking: b, onClose }: { booking:
             <div>
               <p className="label">Vehicle * <span className="normal-case font-normal text-navy-400">(free until {b.endDate})</span></p>
               <Select searchable searchPlaceholder="Search model or number…" value={toId} onChange={pickTo} placeholder={free.length ? 'Choose a vehicle…' : 'No vehicle is free for the rest of this trip'}
-                      options={free.map((v) => ({ value: v.id, label: `${v.brand} ${v.model} · ${v.vehicleNumber}`, sub: `Rs ${v.dailyRent.toLocaleString()} / day · ${ownerName(v.id)}` }))} />
+                      options={free.map((v) => ({ value: v.id, label: `${v.brand} ${v.model} · ${v.vehicleNumber}`, sub: `${rateText(v)} · ${ownerName(v.id)}` }))} />
             </div>
             <div>
               <p className="label">Odometer at handover (km) *</p>

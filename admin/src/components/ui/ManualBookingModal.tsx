@@ -5,6 +5,7 @@ import {
   MapPin, FileText, AlertCircle, CheckCircle2, Search, UserCheck, Lock, Plus, Trash2,
 } from 'lucide-react';
 import { useStore } from '../../store/useStore';
+import { isPerKm, rateText } from '../../lib/perKm';
 import { useAuthStore } from '../../store/useAuthStore';
 import Select from './Select';
 import ChannelSelect from './ChannelSelect';
@@ -297,7 +298,7 @@ export default function ManualBookingModal({ onClose }: Props) {
     if (!form.startDate || !form.endDate) { setError('Start and end dates are required.'); return; }
     if (form.startDate > form.endDate)    { setError('End date must be after start date.'); return; }
     if (form.rentalType !== 'Daily' && !((form.rentalUnits ?? 0) > 0 && (form.unitRate ?? 0) > 0)) { setError(`Enter the number of ${form.rentalType === 'Hourly' ? 'hours' : 'months'} and the rate.`); return; }
-    if (form.totalAmount <= 0)            { setError('Total amount must be greater than 0.'); return; }
+    if (form.totalAmount <= 0 && !isPerKm(vehicle)) { setError('Total amount must be greater than 0.'); return; }
     if (statusProblem)                    { setError(statusProblem); return; }
     if (mileage.problems.length)          { setError(`Mileage: ${mileage.problems[0]}`); return; }
     if (clash)                            { setError(`This vehicle already has a ${form.status === 'Ongoing' ? 'live' : 'confirmed'} booking on these dates — check the dates or the status.`); return; }
@@ -411,7 +412,7 @@ export default function ManualBookingModal({ onClose }: Props) {
                   <div className="sm:col-span-2">
                     <Field label="Vehicle" required>
                       <Select searchable searchPlaceholder="Search model or number…" value={form.vehicleId} onChange={(v) => set('vehicleId', v)} placeholder="Select vehicle…" nullable
-                        options={selectableVehicles.map((v) => ({ value: v.id, label: `${v.vehicleNumber} — ${v.brand} ${v.model}`, sub: `Rs ${v.dailyRent.toLocaleString()}/day` }))} />
+                        options={selectableVehicles.map((v) => ({ value: v.id, label: `${v.vehicleNumber} — ${v.brand} ${v.model}`, sub: rateText(v, true) }))} />
                     </Field>
                   </div>
                   <div className="sm:col-span-2">

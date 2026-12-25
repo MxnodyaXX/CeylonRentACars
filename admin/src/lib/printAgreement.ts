@@ -6,6 +6,7 @@
 import type { Booking, Vehicle } from '../types';
 import { bookingNo, depositHeld, lineText, priceBreakdown } from './bookingRecord';
 import { durationLabel } from './rentalPeriod';
+import { isPerKm } from './perKm';
 
 const esc = (s?: string | number) => String(s ?? '—').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const rs = (n: number) => `Rs ${Math.round(n).toLocaleString('en-LK')}`;
@@ -59,7 +60,7 @@ export function rentalAgreementHtml(b: Booking, vehicle: Vehicle | undefined, st
     ${row('Pickup', `${when(b.startDate, b.startTime)} — ${b.pickupLocation || '—'}`)}
     ${row('Return', `${when(b.endDate, b.endTime)} — ${b.dropLocation || b.pickupLocation || '—'}`)}
     ${row('Rental', `${durationLabel(b)}${b.rentalType && b.rentalType !== 'Daily' ? ` (${b.rentalType.toLowerCase()})` : ''}`)}
-    ${row('Included km', `${((vehicle?.includedKmPerDay ?? 100) * (b.totalDays || 1)).toLocaleString()} km, then Rs ${(vehicle?.extraKmRate ?? 50).toLocaleString()} per extra km`)}
+    ${isPerKm(vehicle) ? row('Charged', `Rs ${(vehicle!.extraKmRate ?? 0).toLocaleString()} per km driven — no daily rent, no free km`) : row('Included km', `${((vehicle?.includedKmPerDay ?? 100) * (b.totalDays || 1)).toLocaleString()} km, then Rs ${(vehicle?.extraKmRate ?? 50).toLocaleString()} per extra km`)}
     ${pickup ? row('At handover', `${pickup.odometer?.toLocaleString() ?? '—'} km · fuel ${pickup.fuel}${pickup.damage ? ` · ${pickup.damage}` : ''}`) : ''}
   </table></div>
 </div>

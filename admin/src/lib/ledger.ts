@@ -81,12 +81,15 @@ export const isDuplicate = (b: Booking) => b.status === 'Cancelled'
 /**
  * The books from their start date (Company accounts → Accounts → Settings): everything before it is left out —
  * bookings taken before it (and their payments, deposits, owner shares), vehicle and company expenses, owner payouts
- * and transfers dated before it. Nothing is deleted; clearing the date brings it all back.
+ * and transfers dated before it. A booking taken earlier that still brings money in on or after the start date
+ * (the advance was taken before, the rest paid after) stays in: that money is in the accounts' balances, and the
+ * money from before the start is not counted (it is in the opening balances). Nothing is deleted; clearing the
+ * date brings it all back.
  */
 export function fromBooksStart(d: Books): Books {
   const s = d.settings.booksFrom;
   if (!s) return d;
-  const bookings = d.bookings.filter((b) => day(b.createdAt) >= s);
+  const bookings = d.bookings.filter((b) => day(b.createdAt) >= s || ledgerOf(b).some((p) => day(p.at) >= s));
   const ids = new Set(bookings.map((b) => b.id));
   return {
     ...d, bookings, from: d.from > s ? d.from : s,

@@ -121,6 +121,10 @@ export const PARTS: Partial<Record<StaffAbility, PartInfo[]>> = {
     { key: 'canPartnerFirstCall', label: 'First call (marketing)', hint: 'Call the owner, explain how we work, note how they responded and give the OK to go ahead' },
     { key: 'canPartnerConsult',   label: 'Consultation & documents', hint: 'After the OK: the question form with the owner, their details, and asking for the NIC, documents and photos on WhatsApp' },
   ],
+  canViewCustomers: [
+    { key: 'canCustomersView',   label: 'See and edit customers', hint: 'Customers page: details, their bookings, add and edit' },
+    { key: 'canCustomersExport', label: 'Export phone numbers',   hint: 'Download every customer’s phone number as a contacts file (for Text.lk bulk SMS)' },
+  ],
   canViewFinance: [
     { key: 'canFinanceCommissions', label: 'Commissions',      hint: 'Commissions page' },
     { key: 'canFinancePayouts',     label: 'Owner settlements', hint: 'Prepare owner payouts (Brian approves)' },

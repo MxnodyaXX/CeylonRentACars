@@ -3,6 +3,7 @@ import { AlertCircle, ArrowLeftRight, CalendarClock, Printer } from 'lucide-reac
 import Modal from './Modal';
 import Select from './Select';
 import { unavailableReason, useStore } from '../../store/useStore';
+import { rateText } from '../../lib/perKm';
 import { bookingNo } from '../../lib/bookingRecord';
 import { printInvoice } from '../../lib/printInvoice';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -138,7 +139,7 @@ export default function SwapVehicleModal({ booking: b, onClose, onDone }: { book
           <p className="label">New vehicle <span className="normal-case font-normal text-navy-400">— {freeCount} free for these dates, {others.length} in all</span></p>
           <Select searchable searchPlaceholder="Search model or number…" value={vehicleId} onChange={(id) => { setVehicleId(id); setError(''); }} placeholder="Choose a vehicle…"
             options={others.map(({ v, state }) => ({ value: v.id, label: `${v.brand} ${v.model}`, group: state,
-              sub: `${v.vehicleNumber} · Rs ${v.dailyRent.toLocaleString()}/day${state === OFF ? ` · ${v.status}` : ''}` }))} />
+              sub: `${v.vehicleNumber} · ${rateText(v, true)}${state === OFF ? ` · ${v.status}` : ''}` }))} />
           {picked?.state === OFF && (
             <p className="text-xs text-amber-700 mt-1.5 flex gap-1.5"><AlertCircle size={13} className="mt-0.5 flex-shrink-0" />This vehicle is out of use right now ({picked.v.status}).</p>
           )}

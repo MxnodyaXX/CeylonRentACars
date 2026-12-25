@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { HIDDEN_CONTACT, useCustomerPrivacy } from '../lib/ownerPrivacy';
+import { isPerKm, rateText } from '../lib/perKm';
 import { FIXED_LABEL, HIDDEN_AMOUNT, useOwnerMoney } from '../lib/ownerMoney';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useBreakdownStore } from '../store/useBreakdownStore';
@@ -1208,7 +1209,7 @@ export default function Bookings() {
               options={bookableVehicles.map((v) => ({
                 value: v.id,
                 label: `${v.brand} ${v.model} · ${v.vehicleNumber}`,
-                sub: `Rs ${v.dailyRent.toLocaleString()} / day · ${v.status}`,
+                sub: `${rateText(v)} · ${v.status}`,
               }))}
             />
           </div>
@@ -1265,6 +1266,12 @@ export default function Bookings() {
             )
           )}
 
+          {isPerKm(vehicles.find((v) => v.id === form.vehicleId)) && (
+            <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+              <b>Charged per km</b> — {rateText(vehicles.find((v) => v.id === form.vehicleId)!)} for every km driven, no daily rent. The booking stays at Rs 0 until the return;
+              take an advance now. At the return the km driven make the bill.
+            </p>
+          )}
           <RentalPeriodFields
             value={form}
             onChange={applyPeriod}

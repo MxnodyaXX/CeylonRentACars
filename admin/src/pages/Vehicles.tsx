@@ -31,6 +31,7 @@ import { askChoice, askConfirm } from '../lib/dialog';
 import { liveBookingsOf } from '../lib/carOff';
 import { bookingNo } from '../lib/bookingRecord';
 import { isOutOfUse, outOfUseText } from '../lib/vehicleStatus';
+import { isPerKm, perKmFields } from '../lib/perKm';
 
 const STATUS_OPTIONS: VehicleStatus[] = ['Available', 'Reserved', 'Ongoing', 'Maintenance', 'Service', 'Not available'];
 const STATUS_HINT: Partial<Record<VehicleStatus, string>> = {
@@ -326,6 +327,10 @@ export default function Vehicles() {
       toast.error('Fixed amount incomplete', form.ownerTerms.schedule === 'term' ? 'Enter the amount and the end date of the term — or choose "Share of each rental".' : 'Enter the monthly amount — or choose "Share of each rental".');
       return;
     }
+    if (byKm && !((form.extraKmRate ?? 0) > 0)) {
+      toast.error('Rate per km missing', 'Enter what the customer pays for each km driven.');
+      return;
+    }
     const termsNext = mayOwnerTerms ? readOwnerTerms(form.ownerTerms) : (selected?.ownerTerms ?? null);
     const termsChanged = modal === 'edit' && JSON.stringify(termsNext) !== JSON.stringify(selected?.ownerTerms ?? null);
     // the commission agreed with the owner (a share of each rental) — none on a fixed-amount car
@@ -512,6 +517,11 @@ export default function Vehicles() {
   };
 
   const set    = (field: string, value: unknown) => setForm((f) => ({ ...f, [field]: value }));
+  // charged per km (electric cars): no daily rent and no free km — the rate is kept in extraKmRate (lib/perKm)
+  const byKm = !form.dailyRent && form.includedKmPerDay === 0;
+  const chargeBy = (km: boolean) => setForm((f) => (km
+    ? { ...f, ...perKmFields(f.extraKmRate || 100) }
+    : { ...f, dailyRent: selected && !isPerKm(selected) ? selected.dailyRent : 0, includedKmPerDay: 100, extraKmRate: f.extraKmRate || 50 }));
   // what the vehicle is for: rented out, wedding car only, or both
   const use: VehicleUse = form.webWedding ? (form.weddingOnly ? 'wedding' : 'both') : 'rental';
   const setUse = (u: VehicleUse) => setForm((f) => ({
@@ -654,7 +664,7 @@ export default function Vehicles() {
           </div>
           <div>
             <p className="text-navy-400">{om.hidesCar(v) ? 'You are paid' : 'Daily Rent'}</p>
-            <p className="font-medium text-navy-700">{om.hidesCar(v) ? `Rs ${v.ownerTerms!.amount.toLocaleString()}${v.ownerTerms!.schedule === 'monthly' ? ' a month' : ' for the term'}` : om.hidesCarMoney(v) ? HIDDEN_AMOUNT : `Rs ${v.dailyRent.toLocaleString()}`}</p>
+            <p className="font-medium text-navy-700">{om.hidesCar(v) ? `Rs ${v.ownerTerms!.amount.toLocaleString()}${v.ownerTerms!.schedule === 'monthly' ? ' a month' : ' for the term'}` : om.hidesCarMoney(v) ? HIDDEN_AMOUNT : isPerKm(v) ? `Rs ${(v.extraKmRate ?? 0).toLocaleString()} / km` : `Rs ${v.dailyRent.toLocaleString()}`}</p>
           </div>
           <div>
             <p className="text-navy-400">Fuel</p>
@@ -1026,6 +1036,28 @@ export default function Vehicles() {
 
           {/* ── 3 · Pricing & km terms (not for a wedding-only car) ── */}
           {use !== 'wedding' && <Section icon={<TrendingUp size={16} />} title="Rent & mileage terms" hint={termsLocked ? 'Set by the Managing Director (or a team member with “Edit prices”) — ask Brian to change the rent or km terms.' : 'Used to price every booking and the extra-km charge at return.'}>
+            <div className="flex flex-wrap gap-2 mb-3">
+              {([[false, 'Per day', 'Daily rent with free km a day'], [true, 'Per km only', 'Electric cars — every km driven is charged, no daily rent']] as const).map(([km, label, sub]) => (
+                <button key={label} type="button" disabled={termsLocked} onClick={() => chargeBy(km)}
+                        className={`text-left rounded-xl border px-3 py-2 text-sm disabled:opacity-60 ${byKm === km ? 'border-navy-700 bg-navy-50 text-navy-900' : 'border-navy-100 text-navy-600 hover:bg-navy-50/60'}`}>
+                  <b>{label}</b><span className="block text-[11px] text-navy-400">{sub}</span>
+                </button>
+              ))}
+            </div>
+            {byKm ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <Field label="Rate per km">
+                <Affix prefix="Rs" suffix="/ km">
+                  <input className="input pl-10 pr-12" type="number" min="0" value={form.extraKmRate || ''} disabled={termsLocked} onChange={(e) => set('extraKmRate', +e.target.value)} placeholder="e.g. 120" />
+                </Affix>
+              </Field>
+              <Field label="Hill country">
+                <Select value={form.hillSuitable == null ? '' : form.hillSuitable ? 'yes' : 'no'} disabled={detailsLocked}
+                  onChange={(v) => set('hillSuitable', v === '' ? null : v === 'yes')} placeholder="Not set" nullable
+                  options={[{ value: 'yes', label: 'Suitable', sub: 'Kandy, Nuwara Eliya, Ella…' }, { value: 'no', label: 'Not suitable', sub: 'Flat roads only' }]} />
+              </Field>
+            </div>
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <Field label="Daily rent">
                 <Affix prefix="Rs">
@@ -1048,7 +1080,14 @@ export default function Vehicles() {
                   options={[{ value: 'yes', label: 'Suitable', sub: 'Kandy, Nuwara Eliya, Ella…' }, { value: 'no', label: 'Not suitable', sub: 'Flat roads only' }]} />
               </Field>
             </div>
-            {form.dailyRent > 0 && (
+            )}
+            {byKm && (
+              <p className="text-xs text-navy-500 bg-navy-50/70 rounded-lg px-3 py-2 mt-3">
+                Customer pays <b className="text-navy-800">Rs {(form.extraKmRate ?? 0).toLocaleString()}</b> for every km driven — no daily rent, no free km.
+                A booking shows Rs 0 until the return (take an advance); the km at the return make the bill, and the owner is paid from it as usual.
+              </p>
+            )}
+            {!byKm && form.dailyRent > 0 && (
               <p className="text-xs text-navy-500 bg-navy-50/70 rounded-lg px-3 py-2 mt-3">
                 Customer pays <b className="text-navy-800">Rs {form.dailyRent.toLocaleString()}</b> a day with{' '}
                 <b className="text-navy-800">{(form.includedKmPerDay ?? 100).toLocaleString()} km</b> included; each km over that costs{' '}
@@ -1268,9 +1307,9 @@ export default function Vehicles() {
                   ['Vehicle type',  categoryLabel(selected.webCategory) ?? 'Not set'],
                   ['Owner',         owner?.name ?? '—'],
                   ...(otherOwnersCar ? [] : [['Owner paid', selected.ownerTerms ? `Fixed · ${termsSummary(selected.ownerTerms)}` : `Share of each rental · company ${selected.ownerShare ? shareSummary(selected.ownerShare) : 'default rate'}`]] as [string, string][]),
-                  ...(om.hidesCarMoney(selected) ? [] : [['Daily Rent', `Rs ${selected.dailyRent.toLocaleString()}`]] as [string, string][]),
-                  ['Included km',   `${selected.includedKmPerDay ?? 100} km/day`],
-                  ['Extra km rate', `Rs ${selected.extraKmRate ?? 50}/km`],
+                  ...(om.hidesCarMoney(selected) ? [] : [isPerKm(selected) ? ['Charged', `Rs ${(selected.extraKmRate ?? 0).toLocaleString()} per km driven (no daily rent)`] : ['Daily Rent', `Rs ${selected.dailyRent.toLocaleString()}`]] as [string, string][]),
+                  ...(isPerKm(selected) ? [] : [['Included km',   `${selected.includedKmPerDay ?? 100} km/day`],
+                  ['Extra km rate', `Rs ${selected.extraKmRate ?? 50}/km`]] as [string, string][]),
                   ['Hill country',  selected.hillSuitable == null ? 'Not set' : selected.hillSuitable ? 'Suitable' : 'Not suitable'],
                   ['Color',         selected.color ?? '—'],
                   ['Fuel',          selected.fuelType ?? '—'],
