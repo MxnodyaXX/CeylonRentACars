@@ -12,6 +12,7 @@ import type { Booking, Owner, PaymentEntry, Vehicle } from '../types';
 import { bookingNo, depositDue, depositHeld, dueAtPickup, finalBillCharges, ledgerOf, priceBreakdown } from './bookingRecord';
 import { durationLabel } from './rentalPeriod';
 import { fullDayRate } from './partDay';
+import { isPerKm } from './perKm';
 import { earlierKm } from './exchange';
 import { tripKmProvider } from './tripKm';
 import { supabase, supabaseEnabled } from './supabase';
@@ -354,12 +355,31 @@ const join = (...xs: (string | undefined)[]) => xs.filter((x) => x && x.trim()).
 const m2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** The km charges on the bill ("Extra km: N km × Rs R …") */
+const kmCharges = (b: Booking) => (b.charges ?? []).filter((c) => c.status === 'Charged' && /^extra km/i.test(c.note ?? ''));
+
+/** The bill's lines; for a car charged per km (lib/perKm) the km charge IS the rent — it goes in the rental table
+ *  and the rental amount, not with the other charges (the totals are the same either way) */
+function billBreakdown(b: Booking, vehicle?: Vehicle) {
+  const p = priceBreakdown(b, vehicle);
+  if (!isPerKm(vehicle)) return p;
+  return { ...p, lines: p.lines.filter((l) => !(l.group === 'rent' && !l.amount))
+    .map((l) => (l.group === 'charge' && l.label === 'Extra km' ? { ...l, label: 'Km driven', group: 'rent' as const } : l)) };
+}
+
 export interface RentalRow { desc: string; qty: string; rate: number; unit?: string; amount: number }
 export interface ChargeRow { desc: string; type: string; amount?: number; part: 'bill' | 'deposit' | 'paid' }
 
 /** The rental days table: the days (or months / hours) × the rate — a part day or part month on its own line.
  *  An empty description = the table's own wording (e.g. "Car Rental Charges"). */
-export function rentalRows(b: Booking): RentalRow[] {
+export function rentalRows(b: Booking, vehicle?: Vehicle): RentalRow[] {
+  // a car charged per km (electric): the km driven × the rate per km is the rent — known at the return
+  if (isPerKm(vehicle)) {
+    const km = kmCharges(b);
+    const n = km.reduce((t, c) => t + (Number(/^extra km:\s*([\d,]+)\s*km/i.exec(c.note ?? '')?.[1]?.replace(/,/g, '')) || 0), 0);
+    const amount = km.reduce((t, c) => t + c.amount, 0);
+    return [{ desc: 'Car Rental Charges (per km driven)', qty: amount ? `${n.toLocaleString('en-LK')} km` : 'At the return', rate: vehicle!.extraKmRate ?? 0, unit: 'km', amount }];
+  }
   const type = b.rentalType ?? 'Daily';
   const total = b.totalAmount || 0;
   if (type !== 'Daily' && b.unitRate && b.rentalUnits) {
@@ -405,7 +425,7 @@ export function paidBeforeBill(b: Booking): number {
 export const depositDueAtHandover = (b: Booking) => (b.status === 'Confirmed' ? depositDue(b) : 0);
 
 export function chargeRows(b: Booking, vehicle?: Vehicle): ChargeRow[] {
-  const p = priceBreakdown(b, vehicle);
+  const p = billBreakdown(b, vehicle);
   const rows: ChargeRow[] = p.lines.filter((l) => l.group !== 'rent').map((l) => ({
     desc: l.detail ? `${l.label} (${l.detail.split(' · ')[0]})` : l.label, type: l.amount < 0 ? 'Deduction' : 'Charge', amount: l.amount, part: 'bill' as const,
   }));
@@ -431,7 +451,7 @@ export interface SummaryRow { key: SummaryKey; amount?: number; text?: string }
  *  back (paidBeforeBill) and the whole deposit set against the bill — so "Payable after security deposit" is what they pay,
  *  and "Amount receivable" what they get back. Payments, refunds and deposit returns at the return are not taken off. */
 export function settlement(b: Booking, vehicle?: Vehicle) {
-  const p = priceBreakdown(b, vehicle);
+  const p = billBreakdown(b, vehicle);
   const adv = Math.min(p.paid, ledgerOf(b).filter((x) => x.kind === 'Advance').reduce((s, x) => s + x.amount, 0));
   const fromDep = depositUsedForBill(b);
   const paid = paidBeforeBill(b);                                      // received during the rental — not the advance, not the final payment
@@ -462,7 +482,7 @@ export function summaryRows(b: Booking, vehicle?: Vehicle): SummaryRow[] {
 
 /** The invoice's own fields (money with two decimals) and its two tables */
 function invoiceValues(b: Booking, vehicle: Vehicle | undefined): Record<string, string> {
-  const p = priceBreakdown(b, vehicle);
+  const p = billBreakdown(b, vehicle);
   const sum = (f: (l: (typeof p.lines)[number]) => boolean) => p.lines.filter(f).reduce((s, l) => s + l.amount, 0);
   const charges = p.lines.filter((l) => l.group !== 'rent' && l.amount > 0);
   const charged = chargeRows(b, vehicle);
@@ -504,7 +524,7 @@ function invoiceValues(b: Booking, vehicle: Vehicle | undefined): Record<string,
     afterDepositLabel: s.net >= 0 ? 'Payable After Security Deposit' : 'Deposit Balance Receivable',
     afterDepositAmount: m2(Math.abs(s.net)),
     // the charges on the bill go with it: printed in this table when the design has no charges table of its own
-    rentalTable: JSON.stringify({ rows: rentalRows(b), charges: p.lines.filter((l) => l.group !== 'rent' && l.amount !== 0)
+    rentalTable: JSON.stringify({ rows: rentalRows(b, vehicle), ...(isPerKm(vehicle) ? { perKm: true } : {}), charges: p.lines.filter((l) => l.group !== 'rent' && l.amount !== 0)
       .map((l) => ({ desc: l.detail ? `${l.label} (${l.detail.split(' · ')[0]})` : l.label, amount: l.amount })) }),
     chargesTable: JSON.stringify({ rows: charged }),
     summaryTable: JSON.stringify({ rows: summaryRows(b, vehicle) }),
@@ -515,11 +535,12 @@ function invoiceValues(b: Booking, vehicle: Vehicle | undefined): Record<string,
 export function agreementValues(b: Booking, vehicle: Vehicle | undefined, extra: { owner?: Owner; driverName?: string; staff: string }): Record<string, string> {
   const ci = b.customerInfo ?? {};
   const a = { ...DEFAULT_POLICIES, ...(b.agreement ?? {}) };
-  const p = priceBreakdown(b, vehicle);
+  const p = billBreakdown(b, vehicle);
   const pick = b.checklists?.pickup, ret = b.checklists?.return;
   const type = b.rentalType ?? 'Daily';
   const rate = type !== 'Daily' && b.unitRate ? `Rs ${num(b.unitRate)} a ${type === 'Monthly' ? 'month' : 'hour'}`
     : b.totalDays ? `Rs ${num(b.totalAmount / b.totalDays)} a day` : '';
+  const byKm = isPerKm(vehicle);
   const deposit = b.depositType === 'cash' ? (depositHeld(b) || b.depositAmount || 0) : 0;
   const advance = b.advanceAmount || (b.payments ?? []).filter((x) => x.kind === 'Advance').reduce((s, x) => s + x.amount, 0);
   const perDay = type !== 'Daily' || !b.totalDays ? 0 : (b.partDayAmount ?? 0) > 0 ? fullDayRate(b) : b.totalAmount / b.totalDays;
@@ -582,9 +603,9 @@ export function agreementValues(b: Booking, vehicle: Vehicle | undefined, extra:
     packageBox: type === 'Hourly' ? 'Other' : type,
     tripType: b.driverId || extra.driverName ? 'With driver' : 'Self drive',
     duration: durationLabel(b),
-    rate,
+    rate: byKm ? `Rs ${num(vehicle!.extraKmRate ?? 0)} per km driven` : rate,
     dailyRate: perDay ? `Rs ${num(perDay)}` : '',
-    includedKm: num((vehicle?.includedKmPerDay ?? 100) * (b.totalDays || 1)),
+    includedKm: byKm ? 'no free km (charged per km)' : num((vehicle?.includedKmPerDay ?? 100) * (b.totalDays || 1)),
     extraKmRate: num(vehicle?.extraKmRate ?? 50),
     allowedArea: a.allowedArea ?? '',
     fuelPolicy: a.fuelPolicy ?? '',
@@ -922,10 +943,11 @@ export const TABLE_DEFAULTS: Record<'rentalTable' | 'chargesTable', Partial<TplE
 /** An invoice table — the rental days, or the other charges & deductions — from the booking's rows */
 export function invoiceTableHtml(el: TplElement, raw?: string): string {
   const kind = el.kind === 'chargesTable' ? 'chargesTable' : 'rentalTable';
-  let rows: unknown, extra: { desc: string; amount: number }[] = [];
+  let rows: unknown, extra: { desc: string; amount: number }[] = [], perKm = false;
   try {
     const j = JSON.parse(raw || '');
     rows = j.rows;
+    perKm = !!j.perKm;
     if (j.showCharges && Array.isArray(j.charges)) extra = j.charges;
   } catch { return ''; }
   if (!Array.isArray(rows)) return '';
@@ -934,7 +956,7 @@ export function invoiceTableHtml(el: TplElement, raw?: string): string {
   const line = el.border === undefined ? def.border! : el.border ? hexOr(el.border, '#d4d4d8') : '';
   const hf = el.headFill === undefined ? def.headFill! : el.headFill ? hexOr(el.headFill, '#333333') : '';
   const hc = hexOr(el.headColor, hf ? '#ffffff' : c);
-  const cols = TABLE_COLS[kind].map((d, i) => el.cols?.[i] ?? d);
+  const cols = TABLE_COLS[kind].map((d, i) => el.cols?.[i] ?? d).map((t, i) => (perKm && i === 2 ? t.replace(/per\s*day/i, 'Per Km') : t));
   const align = kind === 'rentalTable' ? ['left', 'center', 'right', 'right'] : ['center', 'left', 'center', 'right'];
   const widths = kind === 'rentalTable' ? ['40%', '18%', '21%', '21%'] : ['9%', '51%', '18%', '22%'];
   const pad = 'padding:0.45em 0.6em';

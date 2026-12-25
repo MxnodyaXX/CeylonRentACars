@@ -3,6 +3,7 @@
    extra km, the payment log and the deposit), so it always matches the Payments tab. Opens an
    A4 print window (print or "Save as PDF").
    ===================================================================== */
+import { isPerKm } from './perKm';
 import type { Booking, Vehicle } from '../types';
 import { bookingNo, depositHeld, dueAtPickup, ledgerOf, priceBreakdown, rs } from './bookingRecord';
 import { isBillPending } from './billing';
@@ -31,7 +32,11 @@ export function invoiceHtml(b: Booking, vehicle?: Vehicle): string {
   const held = depositHeld(b);
   const depDue = depositDueAtHandover(b);
 
-  const lineRows = price.lines.map((l) => `<tr><td>${esc(l.label)}${l.detail ? `<div class="muted" style="font-size:11px">${esc(l.detail)}</div>` : ''}</td><td class="num${l.amount < 0 ? ' minus' : ''}">${l.amount < 0 ? '− ' + rs(-l.amount) : rs(l.amount)}</td></tr>`).join('');
+  // a car charged per km: no Rs 0 rent line — the km driven × the rate per km is the rent
+  const shownLines = isPerKm(vehicle)
+    ? price.lines.filter((l) => !(l.group === 'rent' && !l.amount)).map((l) => (l.label === 'Extra km' ? { ...l, label: `Km driven × Rs ${(vehicle!.extraKmRate ?? 0).toLocaleString()} per km` } : l))
+    : price.lines;
+  const lineRows = shownLines.map((l) => `<tr><td>${esc(l.label)}${l.detail ? `<div class="muted" style="font-size:11px">${esc(l.detail)}</div>` : ''}</td><td class="num${l.amount < 0 ? ' minus' : ''}">${l.amount < 0 ? '− ' + rs(-l.amount) : rs(l.amount)}</td></tr>`).join('');
   const payRows = payments.length
     ? payments.map((p) => `<tr><td>${day(p.at)}</td><td>${esc(p.kind)}</td><td>${esc(p.method)}${p.receiptNo ? ' · ' + esc(p.receiptNo) : ''}</td><td class="num${p.kind === 'Refund' ? ' minus' : ''}">${p.kind === 'Refund' ? '− ' : ''}${rs(p.amount)}</td></tr>`).join('')
     : '<tr><td colspan="4" class="muted">No payments recorded</td></tr>';
@@ -72,9 +77,9 @@ export function invoiceHtml(b: Booking, vehicle?: Vehicle): string {
       <div class="muted">${b.totalDays} day${b.totalDays === 1 ? '' : 's'}</div></div>
     <div class="box"><h3>Mileage</h3>
       ${multi ? `${multi.legs.map((l) => `<div>${esc(l.car)}: ${l.km != null ? `${l.km.toLocaleString()} km` : '<span class="muted">not recorded</span>'}${l.role === 'earlier' ? '' : ` <span class="muted">(${l.from?.toLocaleString() ?? '?'} → ${l.to?.toLocaleString() ?? '?'})</span>`}</div>`).join('')}
-      <div>${multi.total != null ? `<b>${multi.total.toLocaleString()} km</b> driven in all` : `${multi.known.toLocaleString()} km recorded`} · ${included.toLocaleString()} km included</div>
+      <div>${multi.total != null ? `<b>${multi.total.toLocaleString()} km</b> driven in all` : `${multi.known.toLocaleString()} km recorded`} · ${isPerKm(vehicle) ? 'charged per km' : `${included.toLocaleString()} km included`}</div>
       ${multi.total != null ? `<div>${Math.max(0, multi.total - included).toLocaleString()} extra km</div>` : ''}`
-      : pickup?.odometer != null && ret?.odometer != null ? `<div>${pickup.odometer.toLocaleString()} → ${ret.odometer.toLocaleString()} km</div><div>${(driven ?? 0).toLocaleString()} km driven · ${included.toLocaleString()} km included</div>
+      : pickup?.odometer != null && ret?.odometer != null ? `<div>${pickup.odometer.toLocaleString()} → ${ret.odometer.toLocaleString()} km</div><div>${(driven ?? 0).toLocaleString()} km driven · ${isPerKm(vehicle) ? 'charged per km' : `${included.toLocaleString()} km included`}</div>
       <div>${Math.max(0, (driven ?? 0) - included).toLocaleString()} extra km</div>` : '<div class="muted">Not recorded</div>'}
       <div class="muted">Fuel: ${esc(pickup?.fuel ?? '—')} out · ${esc(ret?.fuel ?? '—')} in</div></div>
   </div>
