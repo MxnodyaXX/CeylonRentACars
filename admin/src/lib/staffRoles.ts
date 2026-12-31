@@ -18,6 +18,7 @@ export const ABILITIES: AbilityInfo[] = [
   { key: 'canSendAgreements',   group: 'Bookings', label: 'Send e-Agreements',        hint: 'Quotation versions, priority holds, send / revoke the booking e-Agreement' },
   { key: 'canEditAgreements',   group: 'Bookings', label: 'Edit agreements',          hint: 'The printed rental agreement design, and new e-Agreement wording drafts (approving the wording stays with the Managing Director)' },
   { key: 'canDesignInvoice',    group: 'Bookings', label: 'Edit invoice design',      hint: 'Settings → Invoice design: the invoice PDF, where each field and the two tables are printed, and its saved templates' },
+  { key: 'canSendCustomSms',    group: 'Bookings', label: 'Write your own SMS',       hint: 'Send a message written by hand to a booking’s customer, car owner or driver, or to any number (SMS log → Send a message, booking → Messages). Costs SMS units' },
   { key: 'canSmsTemplates',     group: 'Bookings', label: 'SMS templates',            hint: 'Settings → SMS templates: the wording of the texts sent to customers, owners, referrers and the team' },
   { key: 'canRequestAdvance',  group: 'Money',    label: 'Request the advance',      hint: 'Ask the customer for the advance — only after they accepted the e-Agreement' },
   { key: 'canVerifyPayments',   group: 'Money',    label: 'Verify payments (Finance)', hint: 'Check money really reached the account; match, reject or mark for refund' },

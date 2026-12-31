@@ -32,7 +32,8 @@ const admin = createClient(
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   // Only signed-in staff (or other functions using the service key) — never the public website key
-  if (!(await staffCaller(req))) return unauthorized(corsHeaders);
+  const caller = await staffCaller(req);
+  if (!caller) return unauthorized(corsHeaders);
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
   let to = "", message = "", category = "", role = "", relatedId = "", skip = "";
@@ -50,6 +51,15 @@ serve(async (req) => {
     return json({ error: "Invalid JSON body" }, 400);
   }
   if (!to || !message) return json({ error: "Missing 'to' or 'message'" }, 400);
+
+  // A text written by hand (Send a message): admins, or a team member with "Write your own SMS"
+  // (Permissions → Team → canSendCustomSms). Car owners never.
+  if (category === "customMessage" && caller.kind === "staff" && caller.role !== "admin") {
+    const perms = (caller.user?.app_metadata?.permissions ?? {}) as Record<string, unknown>;
+    if (caller.role !== "staff" || perms.canSendCustomSms !== true) {
+      return json({ ok: false, error: "Your login may not write its own SMS (Permissions → Write your own SMS)." }, 403);
+    }
+  }
 
   const apiToken = Deno.env.get("TEXTLK_API_TOKEN");
   const senderId = Deno.env.get("TEXTLK_SENDER_ID") ?? "TextLKDemo";

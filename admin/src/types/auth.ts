@@ -19,7 +19,9 @@ export type StaffAbility =
   // Settings → SMS templates: see / change the wording of the texts (security/36_sms_templates.sql)
   | 'canSmsTemplates'
   // Partner applications: vehicle owners who applied on the website (security/42_partner_first_call.sql)
-  | 'canHandlePartners';
+  | 'canHandlePartners'
+  // write a text by hand to a booking's people or any number (checked by the send-sms function too)
+  | 'canSendCustomSms';
 
 /** One part of an ability that can be switched off on its own (Permissions → Team → open the ability).
  *  Not set = follows the ability. Checked in the app; the database checks the ability itself. */

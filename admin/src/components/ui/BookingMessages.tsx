@@ -9,6 +9,7 @@ import { useStore, textFinalBillNow, textRentalStartedNow, textReturnReceivedNow
 import { useAuthStore } from '../../store/useAuthStore';
 import { toast } from '../../store/useToast';
 import { sendSms, smsTemplates } from '../../lib/sms';
+import SendCustomSmsModal, { useMaySendCustomSms } from './SendCustomSmsModal';
 import { smsUnits } from '../../lib/smsTemplates';
 import { bookingConfirmationText } from '../../lib/printReceipt';
 import { printInvoice } from '../../lib/printInvoice';
@@ -59,6 +60,8 @@ export default function BookingMessages({ b, by, canPay }: { b: Booking; by: str
   const [rows, setRows] = useState<SmsRow[] | null>(null);
   const [busy, setBusy] = useState('');
   const [preview, setPreview] = useState<MessageStep | null>(null);
+  const mayWrite = useMaySendCustomSms();
+  const [writing, setWriting] = useState(false);
 
   const load = useCallback(async () => {
     if (!supabaseEnabled || !canSeeLog) { setRows([]); return; }
@@ -119,7 +122,11 @@ export default function BookingMessages({ b, by, canPay }: { b: Booking; by: str
           <p className="font-semibold text-navy-800 flex items-center gap-1.5"><MessageSquare size={15} /> Messages to the customer</p>
           <p className="text-xs text-navy-400">{rows === null ? 'Reading the SMS log…' : open ? `${open} not sent — send ${open === 1 ? 'it' : 'them'} from here` : 'Everything due so far has gone.'}</p>
         </div>
-        <button type="button" onClick={() => { setRows(null); void load(); }} className="btn-secondary !py-1.5 text-sm inline-flex items-center gap-1.5"><RefreshCw size={13} /> Refresh</button>
+        <div className="flex gap-2">
+          {mayWrite && <button type="button" onClick={() => setWriting(true)} className="btn-primary !py-1.5 text-sm inline-flex items-center gap-1.5"><SendIcon size={13} /> Write a message</button>}
+          <button type="button" onClick={() => { setRows(null); void load(); }} className="btn-secondary !py-1.5 text-sm inline-flex items-center gap-1.5"><RefreshCw size={13} /> Refresh</button>
+        </div>
+      {writing && <SendCustomSmsModal booking={b} onClose={() => { setWriting(false); setTimeout(() => void load(), 2500); }} />}
       </div>
       {!supabaseEnabled && <p className="text-xs rounded-lg bg-amber-50 text-amber-800 px-3 py-2">Texts are sent only on the live system — this is the test copy.</p>}
       {supabaseEnabled && !canSeeLog && <p className="text-xs rounded-lg bg-amber-50 text-amber-800 px-3 py-2">Your login can't read the SMS log, so this list goes by the booking's history only.</p>}

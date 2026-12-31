@@ -7,6 +7,7 @@ import { supabase, supabaseEnabled } from '../lib/supabase';
 import { normalizeLkPhone } from '../lib/sms';
 import { useStore } from '../store/useStore';
 import { toast } from '../store/useToast';
+import SendCustomSmsModal, { useMaySendCustomSms } from '../components/ui/SendCustomSmsModal';
 
 /*
  * Every text the system sent, from the sms_log table: the send-sms function (the app, reminders),
@@ -40,7 +41,7 @@ export const SMS_CATEGORY: Record<string, string> = {
   adminPaymentOverdue: 'Team: payment overdue', adminInsuranceDue: 'Team: insurance due', adminDamageReported: 'Team: damage reported',
   adminDailySummary: 'Team: daily summary', adminReferralUnsettled: 'Team: referral unsettled',
   partnerApplication: 'Partner application', profileOtp: 'Profile code', portalOtp: 'Customer portal code',
-  eagreementLink: 'e-Agreement link', eagreementReminder: 'e-Agreement reminder', eagreementAdvanceReminder: 'Advance reminder',
+  customMessage: 'Own message', eagreementLink: 'e-Agreement link', eagreementReminder: 'e-Agreement reminder', eagreementAdvanceReminder: 'Advance reminder',
 };
 export const categoryLabel = (c: string | null) => (c ? SMS_CATEGORY[c] ?? c.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (x) => x.toUpperCase()) : 'Other');
 
@@ -101,6 +102,8 @@ export default function SmsLog() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [counts, setCounts] = useState<{ total: number; byStatus: Record<string, number>; units: number } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const mayWrite = useMaySendCustomSms();
+  const [writing, setWriting] = useState(false);
 
   const [params] = useSearchParams();
   const [q, setQ] = useState(() => params.get('q') ?? '');   // a booking's texts: SMS log?q=<booking id>
@@ -229,6 +232,12 @@ export default function SmsLog() {
   return (
     <div>
       <Header title="SMS log" subtitle="Every text the system sent — to whom, what it said, and whether it arrived" />
+      {mayWrite && (
+        <div className="flex justify-end -mt-2 mb-3">
+          <button type="button" onClick={() => setWriting(true)} className="btn-primary inline-flex items-center gap-1.5 text-sm"><MessageSquareText size={15} /> Send a message</button>
+        </div>
+      )}
+      {writing && <SendCustomSmsModal onClose={() => { setWriting(false); setTimeout(() => void load(), 2500); }} />}
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-4">
         {tile('All texts', counts ? counts.total.toLocaleString() : '…', 'text-navy-800', status ? () => setStatus('') : undefined, false)}
